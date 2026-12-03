@@ -1,0 +1,899 @@
+const HEADERS = {
+  Settings: ['Key', 'Value'],
+  Students: ['StudentId', 'FullName', 'FamilyId', 'TokenVersion', 'Active', 'Notes'],
+  Semesters: ['SemesterId', 'Name', 'StartDate', 'EndDate', 'IsCurrent'],
+  StudentSemesters: ['StudentId', 'SemesterId', 'Group'],
+  Items: ['ItemId', 'SemesterId', 'Groups', 'Type', 'Title', 'Total', 'Order', 'Archived'],
+  Progress: ['Timestamp', 'Date', 'StudentId', 'SemesterId', 'ItemId', 'Kind', 'Value', 'Action', 'Source', 'EventId', 'RequestId', 'VoidsEventId'],
+  Audit: ['Timestamp', 'Actor', 'Action', 'Details']
+};
+const DEFAULT_GROUPS = ['أشبال', 'فتيان 1', 'فتيان 2'];
+const DAY_MS = 86400000;
+
+function setup() {
+  const initialPassword = ''; // Enter a unique password here, run setup, then clear this line.
+  spreadsheetLock_(function () {
+    const book = SpreadsheetApp.getActiveSpreadsheet();
+    check_(book, 'setup_required');
+    for (const [name, columns] of Object.entries(HEADERS)) {
+      const sheet = book.getSheetByName(name) || book.insertSheet(name);
+      const range = sheet.getRange(1, 1, 1, columns.length);
+      const existing = range.getValues()[0].map(clean_);
+      check_(existing.every((value, i) => !value || value === columns[i]), 'invalid_headers');
+      range.setValues([columns]).setFontWeight('bold');
+      sheet.setFrozenRows(1);
+    }
+    const db = database_(book);
+    if (!db.settings.AdminHash) {
+      check_(typeof initialPassword === 'string' && initialPassword.length >= 12 && initialPassword.length <= 200 &&
+        initialPassword.trim(), 'weak_password');
+      savePassword_(db, initialPassword);
+    }
+    if (!db.settings.GroupList) setting_(db, 'GroupList', JSON.stringify(DEFAULT_GROUPS));
+    if (!db.settings.TimeZone) setting_(db, 'TimeZone', 'Asia/Riyadh');
+    if (!Object.prototype.hasOwnProperty.call(db.settings, 'CurrentSemesterId')) setting_(db, 'CurrentSemesterId', '');
+    const props = PropertiesService.getScriptProperties();
+    if (!props.getProperty('PARENT_SECRET')) props.setProperty('PARENT_SECRET', secret_());
+    if (!props.getProperty('ADMIN_SECRET')) props.setProperty('ADMIN_SECRET', secret_());
+    props.setProperty('SHEET_ID', book.getId());
+  });
+}
+
+function doGet() {
+  return json_({ok: true, data: {status: 'ready'}});
+}
+
+function doPost(e) {
+  try {
+    const body = e && e.postData && e.postData.contents;
+    check_(typeof body === 'string' && body.length <= 300000, 'invalid');
+    let req;
+    try { req = JSON.parse(body); } catch (_) { fail_('invalid'); }
+    check_(req && typeof req === 'object' && !Array.isArray(req), 'invalid');
+    const action = string_(req.action, 32);
+    const execute = () => dispatch_(database_(), action, req);
+    const reads = ['home', 'history', 'logout', 'adminOverview', 'adminStudent', 'adminData', 'exportCsv'];
+    const data = reads.includes(action) ? execute() : spreadsheetLock_(execute);
+    return json_({ok: true, data});
+  } catch (error) {
+    if (!error.code) console.error('Request failed', error.name);
+    return json_({ok: false, error: error.code || 'server'});
+  }
+}
+
+function json_(value) {
+  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function spreadsheetLock_(callback) {
+  const lock = LockService.getScriptLock();
+  check_(lock.tryLock(12000), 'busy');
+  try {
+    const result = callback();
+    SpreadsheetApp.flush();
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function fail_(code) {
+  const error = new Error(code);
+  error.code = code;
+  throw error;
+}
+
+function check_(condition, code = 'invalid') {
+  if (!condition) fail_(code);
+}
+
+function clean_(value) {
+  return value == null ? '' : String(value).trim();
+}
+
+function string_(value, max, optional = false) {
+  if (optional && value == null) return '';
+  check_(typeof value === 'string' && value.length <= max);
+  const result = value.trim();
+  check_(optional || result);
+  return result;
+}
+
+function id_(value) {
+  const id = string_(value, 80);
+  check_(/^[a-zA-Z0-9_-]+$/.test(id));
+  return id;
+}
+
+function int_(value, min, max) {
+  check_(Number.isSafeInteger(value) && value >= min && value <= max);
+  return value;
+}
+
+function bool_(value) {
+  return /^(true|1|yes)$/i.test(clean_(value));
+}
+
+function list_(value) {
+  if (Array.isArray(value)) return value.map(clean_).filter(Boolean);
+  const raw = clean_(value);
+  if (raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map(clean_).filter(Boolean);
+    } catch (_) { /* Support comma-separated entries as well. */ }
+  }
+  return raw.split(/[,،]/).map(clean_).filter(Boolean);
+}
+
+function groupList_(value) {
+  check_(Array.isArray(value) && value.length >= 1 && value.length <= 20);
+  return [...new Set(value.map(group => string_(group, 40)))];
+}
+
+function uid_() {
+  return Utilities.getUuid().replace(/-/g, '').slice(0, 12);
+}
+
+function secret_() {
+  return Utilities.getUuid() + Utilities.getUuid();
+}
+
+function database_(book) {
+  if (!book) {
+    const sheetId = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
+    check_(sheetId, 'setup_required');
+    book = SpreadsheetApp.openById(sheetId);
+  }
+  const tables = {};
+  const db = {
+    book,
+    rows(name) {
+      if (!tables[name]) {
+        const sheet = book.getSheetByName(name);
+        check_(sheet, 'setup_required');
+        const columns = HEADERS[name];
+        const last = sheet.getLastRow();
+        tables[name] = last < 2 ? [] : sheet.getRange(2, 1, last - 1, columns.length).getValues()
+          .map((values, i) => Object.assign({_row: i + 2}, Object.fromEntries(columns.map((key, j) => [
+            key, values[j] instanceof Date ? values[j] : clean_(values[j])
+          ]))))
+          .filter(row => columns.some(key => row[key] !== ''));
+      }
+      return tables[name];
+    }
+  };
+  db.settings = Object.assign(Object.create(null), Object.fromEntries(db.rows('Settings').map(row => [row.Key, row.Value])));
+  db.zone = clean_(db.settings.TimeZone) || 'Asia/Riyadh';
+  db.groups = list_(db.settings.GroupList);
+  return db;
+}
+
+function literal_(value) {
+  // Sheets interprets strings beginning with "=" as formulas.
+  return typeof value === 'string' && /^[=']/.test(value) ? "'" + value : value;
+}
+
+function write_(db, table, values, row) {
+  writeRows_(db, table, [values], row);
+}
+
+function appendRows_(db, table, rows) {
+  if (rows.length) writeRows_(db, table, rows);
+}
+
+function writeRows_(db, table, rows, row) {
+  const sheet = db.book.getSheetByName(table);
+  const start = row || sheet.getLastRow() + 1;
+  const capacity = sheet.getMaxRows();
+  const overflow = start + rows.length - 1 - capacity;
+  if (overflow > 0) sheet.insertRowsAfter(capacity, Math.max(overflow, 200));
+  const range = sheet.getRange(start, 1, rows.length, HEADERS[table].length);
+  range.setNumberFormat('@');
+  range.setValues(rows.map(row => row.map(literal_)));
+}
+
+function setting_(db, key, value) {
+  const row = db.rows('Settings').find(entry => entry.Key === key);
+  write_(db, 'Settings', [key, value], row && row._row);
+  db.settings[key] = value;
+}
+
+function audit_(db, action, details) {
+  write_(db, 'Audit', [new Date().toISOString(), 'supervisor', action, JSON.stringify(details)]);
+}
+
+function isoDay_(value, zone) {
+  if (value instanceof Date) return Utilities.formatDate(value, zone, 'yyyy-MM-dd');
+  return clean_(value);
+}
+
+function sheetDay_(db, value) {
+  return isoDay_(value, db.book.getSpreadsheetTimeZone());
+}
+
+function dateInput_(value) {
+  const date = string_(value, 10);
+  check_(/^\d{4}-\d{2}-\d{2}$/.test(date));
+  const parsed = new Date(date + 'T00:00:00Z');
+  check_(!isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date);
+  return date;
+}
+
+function normalizeName_(raw) {
+  return clean_(raw).normalize('NFKC').toLowerCase()
+    .replace(/[\u0610-\u061a\u0640\u064b-\u065f\u0670\u06d6-\u06ed]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/[ىئ]/g, 'ي').replace(/ة/g, 'ه').replace(/ؤ/g, 'و')
+    .replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) & 15))
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, ' ')
+    .replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, '')
+    .replace(/\s+/g, ' ').trim();
+}
+
+function nameParts_(name) {
+  return name.replace(/(^| )عبد (?=ال\p{L})/gu, '$1عبد').split(' ');
+}
+
+function matchName_(name, students) {
+  const typed = normalizeName_(name);
+  if (!typed) return [];
+  const parts = nameParts_(typed);
+  const match = (same) => students.filter(student => {
+    const stored = normalizeName_(student.FullName);
+    const abbreviated = nameParts_(stored).slice(0, 3).join(' ');
+    return same(stored, typed) || (parts.length >= 3 && same(abbreviated, parts.join(' ')));
+  });
+  const exact = match((a, b) => a === b);
+  return exact.length ? exact : match((a, b) => a.replace(/ /g, '') === b.replace(/ /g, ''));
+}
+
+function digest_(text) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8));
+}
+
+function hmac_(text, key) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(text, key, Utilities.Charset.UTF_8)).replace(/=+$/, '');
+}
+
+function equal_(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  let difference = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    difference |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return difference === 0;
+}
+
+function passwordHash_(password, salt) {
+  // Iterated keyed SHA-256 using the same parameters for setup, login and password changes.
+  let value = salt;
+  for (let i = 0; i < 2048; i++) value = hmac_(value, password);
+  return value;
+}
+
+function savePassword_(db, password) {
+  const salt = secret_();
+  setting_(db, 'AdminSalt', salt);
+  setting_(db, 'AdminHash', passwordHash_(password, salt));
+}
+
+function token_(claims, role) {
+  const key = PropertiesService.getScriptProperties().getProperty(role + '_SECRET');
+  check_(key, 'setup_required');
+  const payload = Utilities.base64EncodeWebSafe(JSON.stringify(claims), Utilities.Charset.UTF_8).replace(/=+$/, '');
+  return payload + '.' + hmac_(payload, key);
+}
+
+function claims_(value, role) {
+  check_(typeof value === 'string' && /^[\w-]{1,999}\.[\w-]{43}$/.test(value), 'unauthorized');
+  const [payload, signature] = value.split('.');
+  const key = PropertiesService.getScriptProperties().getProperty(role + '_SECRET');
+  check_(key && equal_(signature, hmac_(payload, key)), 'unauthorized');
+  try {
+    const padded = payload.padEnd(Math.ceil(payload.length / 4) * 4, '=');
+    return JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(padded)).getDataAsString());
+  } catch (_) { fail_('unauthorized'); }
+}
+
+function familyVersion_(db, family) {
+  return db.rows('Students').filter(row => row.FamilyId === family)
+    .reduce((latest, row) => Math.max(latest, Number(row.TokenVersion) || 1), 1);
+}
+
+function family_(db, family) {
+  return db.rows('Students').filter(student => student.FamilyId === family && bool_(student.Active));
+}
+
+function familyAuth_(db, token) {
+  const claims = claims_(token, 'PARENT');
+  const students = family_(db, claims.family);
+  check_(students.length && claims.version === familyVersion_(db, claims.family), 'unauthorized');
+  return students;
+}
+
+function supervisorAuth_(db, token) {
+  const claims = claims_(token, 'ADMIN');
+  check_(claims.expires > Date.now() && claims.salt === db.settings.AdminSalt, 'unauthorized');
+}
+
+function rateLimit_(bucket, device, perDevice, globalLimit, attempt) {
+  const cache = CacheService.getScriptCache();
+  const keys = [bucket, bucket + ':' + digest_(device)];
+  const now = Math.floor(Date.now() / 1000);
+  const windows = keys.map(key => {
+    const [count, expiration] = (cache.get(key) || '').split(':').map(Number);
+    return expiration > now ? {count, expiration} : {count: 0, expiration: now + 900};
+  });
+  check_(windows[0].count < globalLimit && windows[1].count < perDevice, 'rate_limited');
+  const result = attempt();
+  if (!result.ok) {
+    keys.forEach((key, i) => {
+      const {count, expiration} = windows[i];
+      cache.put(key, (count + 1) + ':' + expiration, Math.max(1, expiration - now));
+    });
+    fail_(result.error);
+  }
+  return result.data;
+}
+
+function register_(db, req) {
+  const device = id_(req.deviceId);
+  const started = Date.now();
+  return rateLimit_('register', device, 8, 60, () => {
+    const name = string_(req.name, 160, true);
+    const matches = matchName_(name, db.rows('Students').filter(s => bool_(s.Active) && s.FamilyId));
+    const remaining = 120 - (Date.now() - started);
+    if (remaining > 0) Utilities.sleep(remaining);
+    if (!matches.length) return {error: 'name_unknown'};
+    if (matches.length > 1) return {error: 'name_ambiguous'};
+    const family = matches[0].FamilyId;
+    return {ok: true, data: {
+      token: token_({family, version: familyVersion_(db, family)}, 'PARENT'),
+      names: family_(db, family).map(s => s.FullName)
+    }};
+  });
+}
+
+function adminLogin_(db, req) {
+  return rateLimit_('login', id_(req.deviceId), 6, 25, () => {
+    const password = req.password;
+    check_(typeof password === 'string' && password.length <= 200 && password.length > 0);
+    const hash = passwordHash_(password, clean_(db.settings.AdminSalt));
+    if (!equal_(hash, db.settings.AdminHash)) return {error: 'bad_password'};
+    return {ok: true, data: {token: token_({expires: Date.now() + 30 * DAY_MS, salt: db.settings.AdminSalt}, 'ADMIN')}};
+  });
+}
+
+function semesters_(db) {
+  return db.rows('Semesters').filter(row => row.SemesterId).map(row => ({
+    id: row.SemesterId, name: row.Name, start: sheetDay_(db, row.StartDate), end: sheetDay_(db, row.EndDate), current: bool_(row.IsCurrent)
+  }));
+}
+
+function current_(db, semesters = semesters_(db)) {
+  return semesters.find(s => s.id === db.settings.CurrentSemesterId) || semesters.find(s => s.current) || null;
+}
+
+function roster_(db, semesterId) {
+  return db.rows('StudentSemesters').filter(row => row.SemesterId === semesterId);
+}
+
+function itemData_(row) {
+  return {id: row.ItemId, semesterId: row.SemesterId, groups: list_(row.Groups), type: row.Type,
+    title: row.Title, total: Number(row.Total), order: Number(row.Order) || 0, archived: bool_(row.Archived)};
+}
+
+function items_(db, semesterId) {
+  return db.rows('Items').filter(row => row.ItemId && row.SemesterId === semesterId)
+    .map(itemData_).filter(item => ['book', 'series'].includes(item.type) && Number.isSafeInteger(item.total) &&
+      item.total > 0 && item.total <= (item.type === 'book' ? 100000 : 1000))
+    .sort((a, b) => a.order - b.order);
+}
+
+function events_(db, semesterId, studentIds) {
+  const rows = db.rows('Progress').filter(row => row.SemesterId === semesterId && studentIds.has(row.StudentId));
+  const voided = new Set(rows.map(row => row.VoidsEventId).filter(Boolean));
+  const duplicateCounts = new Map();
+  return rows.filter(row => row.Kind !== 'void').map(row => {
+    const timestamp = row.Timestamp instanceof Date ? row.Timestamp.toISOString() : clean_(row.Timestamp);
+    const date = sheetDay_(db, row.Date);
+    let id = row.EventId;
+    if (!id) {
+      const hash = digest_(JSON.stringify([timestamp, date, row.StudentId, semesterId, row.ItemId,
+        row.Kind, row.Value, row.Action, row.Source])).replace(/=+$/, '');
+      const duplicate = (duplicateCounts.get(hash) || 0) + 1;
+      duplicateCounts.set(hash, duplicate);
+      id = 'legacy-' + hash + '-' + duplicate;
+    }
+    return {id, timestamp, date, studentId: row.StudentId, itemId: row.ItemId, kind: row.Kind,
+      value: Number(row.Value), action: row.Action, source: row.Source, requestId: row.RequestId, row: row._row};
+  }).filter(event => !voided.has(event.id) && ['page', 'finish', 'episode'].includes(event.kind))
+    .sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0) || a.row - b.row);
+}
+
+function state_(item, events) {
+  let page = 0;
+  let finished = false;
+  const episodes = {};
+  for (const event of events) {
+    if (item.type === 'book' && event.action === 'add' && (event.kind === 'page' || event.kind === 'finish')) {
+      page = event.kind === 'finish' ? item.total : Math.max(0, Math.min(event.value, item.total));
+      finished = page === item.total;
+    }
+    if (item.type === 'series' && event.kind === 'episode' && event.value >= 1 && event.value <= item.total) {
+      if (event.action === 'remove') delete episodes[event.value];
+      else if (event.action === 'add') episodes[event.value] = event.date;
+    }
+  }
+  if (item.type === 'series') finished = Object.keys(episodes).length === item.total;
+  return {page, finished, episodes, lastDate: events.reduce((max, event) => event.date > max ? event.date : max, '')};
+}
+
+function childItems_(items, group, events, admin) {
+  const byItem = new Map();
+  events.forEach(event => {
+    if (!byItem.has(event.itemId)) byItem.set(event.itemId, []);
+    byItem.get(event.itemId).push(event);
+  });
+  return items.filter(item => {
+    const assigned = item.groups.includes(group);
+    return admin ? assigned || byItem.has(item.id) : assigned && !item.archived;
+  }).map(item => {
+    const log = (byItem.get(item.id) || []).map(({row, studentId, itemId, ...entry}) => entry);
+    const data = {id: item.id, title: item.title, type: item.type, total: item.total, log, ...state_(item, log)};
+    if (admin) {
+      data.archived = item.archived;
+      data.assigned = item.groups.includes(group);
+    }
+    return data;
+  });
+}
+
+function pastTerms_(db, semesters, today) {
+  const activated = new Set(db.rows('Audit').filter(row =>
+    row.Action === 'startSemester' || row.Action === 'saveSemester').flatMap(row => {
+    try {
+      const details = JSON.parse(row.Details);
+      return details.active ? [details.semesterId] : [];
+    } catch (_) { return []; }
+  }));
+  const currentId = current_(db, semesters)?.id;
+  return semesters.filter(semester => semester.id !== currentId &&
+    (semester.start <= today || activated.has(semester.id) ||
+      db.rows('Progress').some(row => row.SemesterId === semester.id)))
+    .sort((a, b) => b.start.localeCompare(a.start));
+}
+
+function home_(db, students) {
+  const today = isoDay_(new Date(), db.zone);
+  const semesters = semesters_(db);
+  const semester = current_(db, semesters);
+  const roster = semester ? roster_(db, semester.id) : [];
+  const items = semester ? items_(db, semester.id) : [];
+  const events = semester ? events_(db, semester.id, new Set(students.map(student => student.StudentId))) : [];
+  const past = pastTerms_(db, semesters, today);
+  return {
+    today,
+    semester: semester && {id: semester.id, name: semester.name},
+    children: students.map(student => {
+      const group = roster.find(row => row.StudentId === student.StudentId)?.Group || '';
+      const history = past.filter(s =>
+        db.rows('StudentSemesters').some(row => row.StudentId === student.StudentId && row.SemesterId === s.id))
+        .map(s => ({id: s.id, name: s.name}));
+      return {id: student.StudentId, name: student.FullName, group,
+        items: childItems_(items, group, events.filter(event => event.studentId === student.StudentId), false), history};
+    })
+  };
+}
+
+function history_(db, students, req) {
+  const student = students.find(row => row.StudentId === id_(req.studentId));
+  check_(student, 'forbidden');
+  const semesterId = id_(req.semesterId);
+  const semester = pastTerms_(db, semesters_(db), isoDay_(new Date(), db.zone)).find(s => s.id === semesterId);
+  check_(semester, 'unavailable');
+  const group = roster_(db, semester.id).find(row => row.StudentId === student.StudentId)?.Group;
+  check_(group, 'unavailable');
+  const events = events_(db, semester.id, new Set([student.StudentId]));
+  return {items: childItems_(items_(db, semester.id), group, events, false)};
+}
+
+function progressValues_(item, req, parent) {
+  const kind = req.kind;
+  const action = req.operation;
+  if (item.type === 'book') {
+    check_((kind === 'page' || kind === 'finish') && action === 'add');
+    const page = kind === 'finish' ? item.total : int_(req.value, 0, parent ? 100000 : item.total);
+    return {kind, action, value: Math.min(page, item.total)};
+  }
+  check_(kind === 'episode' && ['add', 'remove'].includes(action));
+  return {kind, action, value: int_(req.value, 1, item.total)};
+}
+
+function logProgress_(db, students, req) {
+  const studentId = id_(req.studentId);
+  check_(students.some(student => student.StudentId === studentId), 'forbidden');
+  const itemId = id_(req.itemId);
+  const requestId = id_(req.requestId);
+  const semesterId = id_(req.semesterId);
+  const existing = db.rows('Progress').find(row => row.StudentId === studentId && row.ItemId === itemId &&
+    row.SemesterId === semesterId && row.Source === 'parent' && row.RequestId === requestId);
+  if (existing) return {date: sheetDay_(db, existing.Date), eventId: existing.EventId, kind: existing.Kind, value: Number(existing.Value)};
+  check_(current_(db)?.id === semesterId, 'semester_changed');
+  const group = roster_(db, semesterId).find(row => row.StudentId === studentId)?.Group;
+  const item = items_(db, semesterId).find(entry => entry.id === itemId && !entry.archived && entry.groups.includes(group));
+  check_(item, 'unavailable');
+  const {kind, action, value} = progressValues_(item, req, true);
+  const now = new Date();
+  const date = isoDay_(now, db.zone);
+  const eventId = uid_();
+  write_(db, 'Progress', [now.toISOString(), date, studentId, semesterId, itemId, kind, value, action, 'parent', eventId, requestId, '']);
+  return {date, eventId, kind, value};
+}
+
+function semester_(db, req) {
+  const semesters = semesters_(db);
+  const semester = req.semesterId ? semesters.find(s => s.id === id_(req.semesterId)) : current_(db, semesters);
+  check_(!req.semesterId || semester, 'unavailable');
+  return semester;
+}
+
+function overview_(db, semester) {
+  if (!semester) return [];
+  const today = isoDay_(new Date(), db.zone);
+  const roster = new Map(roster_(db, semester.id).map(row => [row.StudentId, row.Group]));
+  const items = items_(db, semester.id);
+  const events = events_(db, semester.id, new Set(roster.keys()));
+  const byStudent = new Map();
+  events.forEach(event => {
+    if (!byStudent.has(event.studentId)) byStudent.set(event.studentId, []);
+    byStudent.get(event.studentId).push(event);
+  });
+  return db.rows('Students').filter(row => roster.has(row.StudentId)).map(row => {
+    const group = roster.get(row.StudentId);
+    const log = byStudent.get(row.StudentId) || [];
+    const assigned = childItems_(items, group, log, false);
+    const lastDate = log.reduce((max, event) => event.date > max ? event.date : max, '');
+    return {id: row.StudentId, name: row.FullName, group, active: bool_(row.Active),
+      finished: assigned.filter(item => item.finished).length, total: assigned.length, lastDate,
+      days: lastDate ? Math.max(0, Math.round((Date.parse(today) - Date.parse(lastDate)) / DAY_MS)) : null};
+  });
+}
+
+function adminStudent_(db, semester, studentId) {
+  const student = db.rows('Students').find(row => row.StudentId === studentId);
+  check_(student, 'unavailable');
+  const group = semester ? roster_(db, semester.id).find(row => row.StudentId === studentId)?.Group || '' : '';
+  const events = semester ? events_(db, semester.id, new Set([studentId])) : [];
+  const today = isoDay_(new Date(), db.zone);
+  const lastDate = events.reduce((max, event) => event.date > max ? event.date : max, '');
+  return {id: studentId, name: student.FullName, familyId: student.FamilyId, group, today, lastDate,
+    groups: db.rows('StudentSemesters').filter(row => row.StudentId === studentId)
+      .map(row => ({semesterId: row.SemesterId, group: row.Group})),
+    days: lastDate ? Math.max(0, Math.round((Date.parse(today) - Date.parse(lastDate)) / DAY_MS)) : null,
+    items: semester ? childItems_(items_(db, semester.id), group, events, true) : []};
+}
+
+function adminData_(db, semester) {
+  const currentId = current_(db)?.id || '';
+  const roster = semester ? new Map(roster_(db, semester.id).map(row => [row.StudentId, row.Group])) : new Map();
+  return {groups: db.groups, zone: db.zone, today: isoDay_(new Date(), db.zone), currentId,
+    semesters: semesters_(db).map(s => ({...s, current: s.id === currentId})),
+    items: semester ? items_(db, semester.id) : [],
+    students: db.rows('Students').filter(row => row.StudentId).map(row => ({
+      id: row.StudentId, name: row.FullName, familyId: row.FamilyId, active: bool_(row.Active),
+      notes: row.Notes, group: roster.get(row.StudentId) || ''
+    }))};
+}
+
+function setRoster_(db, studentId, semesterId, value) {
+  const rows = roster_(db, semesterId).filter(row => row.StudentId === studentId);
+  const group = string_(value, 40, true);
+  if (group) {
+    check_(db.groups.includes(group) || rows[0]?.Group === group, 'invalid_group');
+    write_(db, 'StudentSemesters', [studentId, semesterId, group], rows[0]?._row);
+  } else if (rows[0]) {
+    db.book.getSheetByName('StudentSemesters').getRange(rows[0]._row, 1, 1, 3).clearContent();
+  }
+}
+
+function saveStudent_(db, req) {
+  const student = req.id ? db.rows('Students').find(row => row.StudentId === id_(req.id)) : null;
+  check_(!req.id || student, 'unavailable');
+  const id = student?.StudentId || uid_();
+  const name = string_(req.name, 160);
+  check_(nameParts_(normalizeName_(name)).length >= 3, 'short_name');
+  const family = req.familyId ? id_(req.familyId) : student?.FamilyId || uid_();
+  const notes = string_(req.notes, 1500, true);
+  check_(typeof req.active === 'boolean');
+  const semester = req.semesterId ? semester_(db, req) : null;
+  const oldGroup = semester && roster_(db, semester.id).find(row => row.StudentId === id)?.Group;
+  const group = string_(req.group, 40, true);
+  if (semester && group) check_(db.groups.includes(group) || oldGroup === group, 'invalid_group');
+  const moved = student && student.FamilyId !== family;
+  const version = familyVersion_(db, family) + (moved ? 1 : 0);
+  if (moved) {
+    setFamilyVersion_(db, student.FamilyId, familyVersion_(db, student.FamilyId) + 1, [id]);
+    setFamilyVersion_(db, family, version);
+  }
+  write_(db, 'Students', [id, name, family, version, req.active, notes], student?._row);
+  if (semester) setRoster_(db, id, semester.id, group);
+  audit_(db, 'saveStudent', {id, semesterId: semester?.id, group});
+  return {id};
+}
+
+function bulkStudents_(db, req) {
+  const semester = req.semesterId ? semester_(db, req) : null;
+  check_(Array.isArray(req.students) && req.students.length > 0 && req.students.length <= 200);
+  const rows = req.students.map(entry => {
+    check_(entry && typeof entry === 'object');
+    const name = string_(entry.name, 160);
+    check_(nameParts_(normalizeName_(name)).length >= 3, 'short_name');
+    const group = string_(entry.group, 40, true);
+    check_(!group || (semester && db.groups.includes(group)), 'invalid_group');
+    const family = entry.familyId ? id_(entry.familyId) : uid_();
+    return {id: uid_(), name, group, family};
+  });
+  appendRows_(db, 'Students', rows.map(row => [row.id, row.name, row.family, familyVersion_(db, row.family), true, '']));
+  if (semester) appendRows_(db, 'StudentSemesters',
+    rows.filter(row => row.group).map(row => [row.id, semester.id, row.group]));
+  audit_(db, 'bulkStudents', {ids: rows.map(row => row.id), semesterId: semester?.id});
+  return {count: rows.length};
+}
+
+function deleteStudent_(db, req) {
+  const student = db.rows('Students').find(row => row.StudentId === id_(req.id));
+  check_(student, 'unavailable');
+  check_(!db.rows('Progress').some(row => row.StudentId === student.StudentId) &&
+    !db.rows('StudentSemesters').some(row => row.StudentId === student.StudentId), 'has_history');
+  // Advance siblings first so removing the row cannot roll the family version back.
+  setFamilyVersion_(db, student.FamilyId, familyVersion_(db, student.FamilyId) + 1, [student.StudentId]);
+  db.book.getSheetByName('Students').deleteRow(student._row);
+  audit_(db, 'deleteStudent', {id: student.StudentId});
+  return {};
+}
+
+function setFamilyVersion_(db, family, version, excluded = []) {
+  const sheet = db.book.getSheetByName('Students');
+  db.rows('Students').filter(row => row.FamilyId === family && !excluded.includes(row.StudentId)).forEach(row =>
+    sheet.getRange(row._row, 4).setValue(version));
+}
+
+function groupSiblings_(db, req) {
+  check_(Array.isArray(req.ids) && req.ids.length >= 2 && req.ids.length <= 100);
+  const ids = [...new Set(req.ids.map(id_))];
+  const students = db.rows('Students');
+  const group = ids.map(id => students.find(row => row.StudentId === id));
+  check_(group.every(Boolean) && group.length >= 2, 'unavailable');
+  const family = req.familyId ? id_(req.familyId) : group[0].FamilyId;
+  check_(family && group.some(row => row.FamilyId === family));
+  const affected = [...new Set(group.map(row => row.FamilyId).concat(family))].filter(Boolean);
+  const version = Math.max(...affected.map(value => familyVersion_(db, value))) + 1;
+  affected.forEach(value => setFamilyVersion_(db, value, version, ids));
+  const sheet = db.book.getSheetByName('Students');
+  group.forEach(row => sheet.getRange(row._row, 3, 1, 2).setValues([[family, version]]));
+  audit_(db, 'groupSiblings', {ids, family});
+  return {};
+}
+
+function saveItem_(db, semester, req) {
+  check_(semester, 'unavailable');
+  const items = items_(db, semester.id);
+  const existing = req.id ? db.rows('Items').find(row => row.ItemId === id_(req.id) && row.SemesterId === semester.id) : null;
+  check_(!req.id || existing, 'unavailable');
+  const title = string_(req.title, 180);
+  check_(['book', 'series'].includes(req.type));
+  const groups = groupList_(req.groups);
+  check_(groups.every(group => db.groups.includes(group) || (existing && list_(existing.Groups).includes(group))), 'invalid_group');
+  const total = int_(req.total, 1, req.type === 'book' ? 100000 : 1000);
+  const order = existing ? Number(existing.Order) || 0 : Math.max(0, ...items.map(item => item.order)) + 1;
+  if (existing && req.type !== existing.Type) {
+    check_(!db.rows('Progress').some(row => row.ItemId === existing.ItemId), 'has_history');
+  }
+  const id = existing?.ItemId || uid_();
+  write_(db, 'Items', [id, semester.id, JSON.stringify(groups), req.type, title, total, order,
+    typeof req.archived === 'boolean' ? req.archived : bool_(existing?.Archived)], existing?._row);
+  audit_(db, 'saveItem', {id, semesterId: semester.id});
+  return {id};
+}
+
+function reorderItems_(db, semester, req) {
+  check_(semester && Array.isArray(req.ids) && req.ids.length <= 500);
+  const items = items_(db, semester.id);
+  const ids = req.ids.map(id_);
+  check_(ids.length === items.length && new Set(ids).size === ids.length &&
+    ids.every(id => items.some(item => item.id === id)), 'unavailable');
+  const sheet = db.book.getSheetByName('Items');
+  const rows = db.rows('Items');
+  ids.forEach((id, i) => {
+    const row = rows.find(entry => entry.ItemId === id && entry.SemesterId === semester.id);
+    if (Number(row.Order) !== i + 1) sheet.getRange(row._row, 7).setValue(i + 1);
+  });
+  audit_(db, 'reorderItems', {semesterId: semester.id, ids});
+  return {};
+}
+
+function copyItems_(db, source, target) {
+  check_(source !== target && semesters_(db).some(semester => semester.id === source), 'unavailable');
+  const existing = items_(db, target);
+  const order = Math.max(0, ...existing.map(item => item.order));
+  const rows = items_(db, source).filter(item => !item.archived);
+  appendRows_(db, 'Items', rows.map((item, i) => [uid_(), target, JSON.stringify(item.groups),
+    item.type, item.title, item.total, order + i + 1, false]));
+  return rows.length;
+}
+
+function makeCurrent_(db, semesterId) {
+  const sheet = db.book.getSheetByName('Semesters');
+  db.rows('Semesters').filter(row => row.SemesterId).forEach(row =>
+    sheet.getRange(row._row, 5).setValue(row.SemesterId === semesterId));
+  setting_(db, 'CurrentSemesterId', semesterId);
+}
+
+function semesterFields_(req) {
+  const name = string_(req.name, 120);
+  const start = dateInput_(req.start);
+  const end = dateInput_(req.end);
+  check_(end >= start, 'invalid_dates');
+  return {name, start, end};
+}
+
+function saveSemester_(db, semester, req) {
+  check_(semester, 'unavailable');
+  const {name, start, end} = semesterFields_(req);
+  const row = db.rows('Semesters').find(entry => entry.SemesterId === semester.id);
+  write_(db, 'Semesters', [semester.id, name, start, end, current_(db)?.id === semester.id], row._row);
+  if (req.makeCurrent === true) makeCurrent_(db, semester.id);
+  audit_(db, 'saveSemester', {semesterId: semester.id, active: req.makeCurrent === true});
+  return {id: semester.id};
+}
+
+function startSemester_(db, req) {
+  const {name, start, end} = semesterFields_(req);
+  const previous = req.sourceId ? id_(req.sourceId) : '';
+  check_(!previous || semesters_(db).some(semester => semester.id === previous), 'unavailable');
+  check_(Array.isArray(req.roster) && req.roster.length <= 200);
+  const students = new Set(db.rows('Students').map(row => row.StudentId));
+  const oldGroups = new Map(roster_(db, previous).map(row => [row.StudentId, row.Group]));
+  const id = uid_();
+  const seen = new Set();
+  const roster = req.roster.map(row => {
+    check_(row && typeof row === 'object');
+    const student = id_(row.studentId);
+    const group = string_(row.group, 40);
+    check_(students.has(student) && !seen.has(student));
+    check_(db.groups.includes(group) || oldGroups.get(student) === group, 'invalid_group');
+    seen.add(student);
+    return [student, id, group];
+  });
+  const activate = !current_(db) || req.makeCurrent === true;
+  write_(db, 'Semesters', [id, name, start, end, false]);
+  appendRows_(db, 'StudentSemesters', roster);
+  if (previous && req.copyItems === true) copyItems_(db, previous, id);
+  if (activate) {
+    // The Semesters table was read before insertion, so explicitly mark the new row.
+    makeCurrent_(db, id);
+    const sheet = db.book.getSheetByName('Semesters');
+    sheet.getRange(sheet.getLastRow(), 5).setValue(true);
+  }
+  audit_(db, 'startSemester', {semesterId: id, previous, count: roster.length, active: activate});
+  return {id};
+}
+
+function adminProgress_(db, req) {
+  const semester = semester_(db, req);
+  const studentId = id_(req.studentId);
+  const itemId = id_(req.itemId);
+  check_(semester && db.rows('Students').some(row => row.StudentId === studentId), 'unavailable');
+  const item = items_(db, semester.id).find(entry => entry.id === itemId);
+  check_(item, 'unavailable');
+  const mode = req.mode;
+  check_(['add', 'edit', 'delete'].includes(mode));
+  const log = events_(db, semester.id, new Set([studentId])).filter(entry => entry.itemId === itemId);
+  const before = mode !== 'add' && log.find(entry => entry.id === id_(req.eventId));
+  check_(mode === 'add' || before, 'unavailable');
+  const group = roster_(db, semester.id).find(row => row.StudentId === studentId)?.Group;
+  check_(before || item.groups.includes(group) || log.length, 'unavailable');
+  const now = new Date();
+  const date = mode === 'delete' ? isoDay_(now, db.zone) : dateInput_(req.date);
+  const {kind, value, action} = mode === 'delete' ? {kind: 'void', value: '', action: 'remove'} : progressValues_(item, req, false);
+  let timestamp = now.toISOString();
+  if (mode === 'edit' && before.date === date) timestamp = before.timestamp;
+  else if (date !== isoDay_(now, db.zone)) {
+    const localTime = Utilities.formatDate(now, db.zone, 'HH:mm:ss.SSS');
+    timestamp = Utilities.parseDate(date + ' ' + localTime, db.zone, 'yyyy-MM-dd HH:mm:ss.SSS').toISOString();
+  }
+  const id = uid_();
+  write_(db, 'Progress', [timestamp, date, studentId, semester.id, itemId, kind, value,
+    action, 'admin', id, '', before ? before.id : '']);
+  audit_(db, 'progress:' + mode, {studentId, semesterId: semester.id, itemId,
+    before: before || null, after: {id, date, kind, value, action}});
+  return {id};
+}
+
+function csvCell_(value) {
+  const text = clean_(value);
+  return '"' + (/^[=+\-@\t\r]/.test(text) ? "'" : '') + text.replace(/"/g, '""') + '"';
+}
+
+function csv_(db) {
+  const rows = db.rows('Students').filter(row => row.StudentId).map(row =>
+    ['StudentId', 'FullName', 'FamilyId', 'Active', 'Notes'].map(key => csvCell_(row[key])).join(','));
+  return 'StudentId,FullName,FamilyId,Active,Notes\r\n' + rows.join('\r\n');
+}
+
+function dispatch_(db, action, req) {
+  switch (action) {
+    case 'register': return register_(db, req);
+    case 'adminLogin': return adminLogin_(db, req);
+    case 'home': return home_(db, familyAuth_(db, req.token));
+    case 'history': return history_(db, familyAuth_(db, req.token), req);
+    case 'logProgress': return logProgress_(db, familyAuth_(db, req.token), req);
+    case 'logout': familyAuth_(db, req.token); return {};
+  }
+  supervisorAuth_(db, req.adminToken);
+  switch (action) {
+    case 'adminData': return adminData_(db, semester_(db, req));
+    case 'adminOverview': return overview_(db, semester_(db, req));
+    case 'adminStudent': return adminStudent_(db, semester_(db, req), id_(req.studentId));
+    case 'saveStudent': return saveStudent_(db, req);
+    case 'bulkStudents': return bulkStudents_(db, req);
+    case 'deleteStudent': return deleteStudent_(db, req);
+    case 'groupSiblings': return groupSiblings_(db, req);
+    case 'saveItem': return saveItem_(db, semester_(db, req), req);
+    case 'reorderItems': return reorderItems_(db, semester_(db, req), req);
+    case 'archiveItem': {
+      const semester = semester_(db, req);
+      const item = db.rows('Items').find(row => row.ItemId === id_(req.id) && row.SemesterId === semester?.id);
+      check_(item && typeof req.archived === 'boolean', 'unavailable');
+      db.book.getSheetByName('Items').getRange(item._row, 8).setValue(req.archived);
+      audit_(db, action, {id: item.ItemId, archived: req.archived});
+      return {};
+    }
+    case 'copyItems': {
+      const semester = semester_(db, req);
+      check_(semester, 'unavailable');
+      const source = id_(req.sourceId);
+      const count = copyItems_(db, source, semester.id);
+      audit_(db, action, {source, target: semester.id, count});
+      return {count};
+    }
+    case 'startSemester': return startSemester_(db, req);
+    case 'saveSemester': return saveSemester_(db, semester_(db, req), req);
+    case 'adminProgress': return adminProgress_(db, req);
+    case 'saveSettings': {
+      const groups = groupList_(req.groups);
+      const zone = string_(req.zone, 80);
+      check_(zone === 'UTC' || /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/.test(zone), 'invalid_zone');
+      try { new Intl.DateTimeFormat('en', {timeZone: zone}).format(); }
+      catch (_) { fail_('invalid_zone'); }
+      setting_(db, 'GroupList', JSON.stringify(groups));
+      setting_(db, 'TimeZone', zone);
+      audit_(db, action, {groups, zone});
+      return {};
+    }
+    case 'changePassword': {
+      const password = req.password;
+      check_(typeof password === 'string' && password.length >= 12 && password.length <= 200 && password.trim(), 'weak_password');
+      check_(typeof req.oldPassword === 'string' && req.oldPassword.length <= 200 &&
+        equal_(passwordHash_(req.oldPassword, db.settings.AdminSalt), db.settings.AdminHash), 'bad_password');
+      savePassword_(db, password);
+      audit_(db, action, {});
+      return {};
+    }
+    case 'revokeFamily': {
+      const familyId = id_(req.familyId);
+      check_(db.rows('Students').some(row => row.FamilyId === familyId), 'unavailable');
+      setFamilyVersion_(db, familyId, familyVersion_(db, familyId) + 1);
+      audit_(db, action, {familyId});
+      return {};
+    }
+    case 'revokeAll':
+      PropertiesService.getScriptProperties().setProperty('PARENT_SECRET', secret_());
+      audit_(db, action, {});
+      return {};
+    case 'exportCsv': return {csv: csv_(db)};
+    default: fail_('invalid');
+  }
+}

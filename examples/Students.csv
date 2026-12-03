@@ -1,0 +1,4 @@
+StudentId,FullName,FamilyId,TokenVersion,Active,Notes
+DEMO0001,طالب تجريبي أول,DEMOFAM1,1,TRUE,بيانات وهمية
+DEMO0002,طالب تجريبي ثان,DEMOFAM2,1,TRUE,بيانات وهمية
+DEMO0003,طالب تجريبي ثالث,DEMOFAM2,1,TRUE,بيانات وهمية

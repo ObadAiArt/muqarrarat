@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import {createHash, createHmac, randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import {createContext, runInContext} from 'node:vm';
+
+const source = readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8');
+const env = createContext();
+runInContext(source, env);
+const normalize = name => env.normalizeName_(name);
+const matches = (name, students) => Array.from(env.matchName_(name, students), student => student.FullName);
+
+test('normalizes Arabic variants, spaces, punctuation, and Arabic/Persian digits', () => {
+  for (const [input, expected] of [
+    ['أحمد إِسْمَاعِيل ٱلـمكيّ', 'احمد اسماعيل المكي'],
+    ['هبة هبه يحيى يحيي', 'هبه هبه يحيي يحيي'],
+    ['آدم\u00a0  مؤمن\u200bوائل', 'ادم مومن وايل'],
+    ['\u200fADEL، ١٢۳۴', 'adel 1234'],
+    ['مــحـمّد   عـبد الله', 'محمد عبد الله']
+  ]) assert.equal(normalize(input), expected);
+});
+
+test('accepts a triple or full name, treats Abdullah variants alike and preserves ambiguity', () => {
+  const people = ['أحمد عبد الله هبة النجدي', 'أحمد عبدالله هبه المدني', 'يحيى سالم حسن']
+    .map(FullName => ({FullName}));
+  assert.deepEqual(matches('احمد عبدالله هبه', people), people.slice(0, 2).map(row => row.FullName));
+  assert.deepEqual(matches('أحمد  عبد الله هبة المدني', people), [people[1].FullName]);
+  assert.deepEqual(matches('يحيي سَالِم حَسَن', people), [people[2].FullName]);
+  assert.deepEqual(matches('احمد عبدالله', people), []);
+  assert.deepEqual(matches('احمد', people), []);
+});
+
+function sheetMock() {
+  const rows = [];
+  let capacity = 40;
+  return {
+    rows,
+    setFrozenRows() {},
+    getMaxRows: () => capacity,
+    insertRowsAfter(_, count) { capacity += count; },
+    getLastRow() {
+      return rows.findLastIndex(row => row?.some(value => value != null && value !== '')) + 1;
+    },
+    deleteRow(row) { rows.splice(row - 1, 1); },
+    getRange(row, column, height = 1, width = 1) {
+      assert.ok(row >= 1 && row + height - 1 <= capacity);
+      const range = {
+        setFontWeight: () => range,
+        setNumberFormat: () => range,
+        getValues: () => Array.from({length: height}, (_, i) =>
+          Array.from({length: width}, (_, j) => rows[row + i - 1]?.[column + j - 1] ?? '')),
+        setValues(values) {
+          assert.equal(values.length, height);
+          values.forEach((value, i) => {
+            assert.equal(value.length, width);
+            const line = rows[row + i - 1] ||= [];
+            value.forEach((cell, j) => { line[column + j - 1] = cell; });
+          });
+          return range;
+        },
+        setValue(value) { range.setValues([[value]]); },
+        clearContent() { range.setValues(Array.from({length: height}, () => Array(width).fill(''))); }
+      };
+      return range;
+    }
+  };
+}
+
+function fixture() {
+  const sheets = new Map();
+  const properties = new Map();
+  const cache = new Map();
+  const sheet = {
+    getId: () => 'test-sheet',
+    getSpreadsheetTimeZone: () => 'Asia/Riyadh',
+    getSheetByName: name => sheets.get(name),
+    insertSheet(name) {
+      const mock = sheetMock();
+      sheets.set(name, mock);
+      return mock;
+    }
+  };
+  const maps = map => ({getProperty: key => map.get(key), setProperty: (key, value) => map.set(key, value)});
+  const context = createContext({
+    SpreadsheetApp: {getActiveSpreadsheet: () => sheet, openById: () => sheet, flush() {}},
+    PropertiesService: {getScriptProperties: () => maps(properties)},
+    CacheService: {getScriptCache: () => ({get: key => cache.get(key), put: (key, value) => cache.set(key, value)})},
+    LockService: {getScriptLock: () => ({tryLock: () => true, releaseLock() {}})},
+    ContentService: {MimeType: {JSON: 'JSON'}, createTextOutput: body => ({setMimeType: () => body})},
+    Utilities: {
+      getUuid: randomUUID, Charset: {UTF_8: 'UTF-8'}, DigestAlgorithm: {SHA_256: 'sha256'},
+      computeDigest: (algorithm, value) => createHash(algorithm).update(value).digest(),
+      computeHmacSha256Signature: (value, key) => createHmac('sha256', key).update(value).digest(),
+      base64EncodeWebSafe: value => Buffer.from(value).toString('base64url'),
+      base64DecodeWebSafe: value => Buffer.from(value, 'base64url'),
+      newBlob: value => ({getDataAsString: () => Buffer.from(value).toString('utf8')}),
+      formatDate(value, zone, pattern) {
+        const parts = new Intl.DateTimeFormat('en-CA', {timeZone: zone, year: 'numeric', month: '2-digit',
+          day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'})
+          .formatToParts(value);
+        const p = Object.fromEntries(parts.map(part => [part.type, part.value]));
+        return pattern === 'HH:mm:ss.SSS' ? `${p.hour}:${p.minute}:${p.second}.000` : `${p.year}-${p.month}-${p.day}`;
+      },
+      parseDate: value => new Date(value.replace(' ', 'T') + '+03:00'),
+      sleep() {}
+    },
+    Date, console
+  });
+  const password = 'local test password only';
+  runInContext(source.replace("const initialPassword = ''", 'const initialPassword = ' + JSON.stringify(password)), context);
+  context.setup();
+  const post = (action, fields) => JSON.parse(context.doPost({postData: {contents: JSON.stringify({action, ...fields})}}));
+  const ok = (action, fields) => {
+    const reply = post(action, fields);
+    assert.equal(reply.ok, true, action + ': ' + JSON.stringify(reply));
+    return reply.data;
+  };
+  const {token: adminToken} = ok('adminLogin', {password, deviceId: 'desk'});
+  const admin = (action, fields) => ok(action, {adminToken, ...fields});
+  return {context, sheets, cache, password, post, ok, admin, adminToken};
+}
+
+test('setup is empty, idempotent and contains a password hash and distinct token secrets', () => {
+  const {context, sheets, password, post, admin} = fixture();
+  for (const name of ['Students', 'Semesters', 'StudentSemesters', 'Items', 'Progress', 'Audit']) {
+    assert.equal(sheets.get(name).getLastRow(), 1);
+  }
+  assert.ok(!JSON.stringify(sheets.get('Settings').rows).includes(password));
+  const before = JSON.stringify(sheets.get('Settings').rows);
+  context.setup();
+  assert.equal(JSON.stringify(sheets.get('Settings').rows), before);
+  assert.deepEqual(admin('adminData').students, []);
+  assert.equal(post('home', {token: 'bad'}).error, 'unauthorized');
+  assert.equal(post('adminLogin', {deviceId: 'wrongdesk', password: 'wrong'}).error, 'bad_password');
+});
+
+test('family scope, idempotent writes, dated edits, archive, roster copy and revocation', () => {
+  const {admin, adminToken, post, ok, sheets, password} = fixture();
+  const {id: firstTerm} = admin('startSemester', {name: 'الفصل الأول', start: '2021-01-01', end: '2021-06-30', roster: []});
+  const student = (name, familyId, group, active = true) => admin('saveStudent',
+    {name, familyId, group, active, semesterId: firstTerm}).id;
+  const first = student('أحمد عبد الله هبة النجدي', 'familyA', 'أشبال');
+  const sibling = student('مازن وليد حسن', 'familyA', 'فتيان 1');
+  const outsider = student('أحمد عبدالله هبه المدني', 'familyB', 'أشبال');
+  student('طالب غير نشط', 'familyC', 'أشبال', false);
+  assert.equal(post('register', {name: 'طالب غير نشط', deviceId: 'phone'}).error, 'name_unknown');
+  assert.equal(post('register', {name: 'احمد عبدالله هبه', deviceId: 'phone'}).error, 'name_ambiguous');
+
+  const {token, names} = ok('register', {name: 'احمد عبدالله هبه النجدي', deviceId: 'phone'});
+  const tokenB = ok('register', {name: 'احمد عبدالله هبه المدني', deviceId: 'phoneB'}).token;
+  assert.deepEqual(names, ['أحمد عبد الله هبة النجدي', 'مازن وليد حسن']);
+  assert.deepEqual(ok('home', {token}).children.map(child => child.id), [first, sibling]);
+  assert.equal(post('adminData', {adminToken: token}).error, 'unauthorized');
+  assert.equal(post('home', {token: adminToken}).error, 'unauthorized');
+
+  const saveItem = (title, type, total) => admin('saveItem', {semesterId: firstTerm, title, type, total, groups: ['أشبال', 'فتيان 1']}).id;
+  const book = saveItem('كتاب', 'book', 120);
+  const series = saveItem('سلسلة', 'series', 6);
+  const payload = (requestId, itemId, kind, value, operation = 'add') =>
+    ({token, studentId: first, semesterId: firstTerm, requestId, itemId, kind, value, operation});
+  const entry = payload('book1', book, 'page', 30);
+  assert.equal(post('logProgress', {...entry, studentId: outsider}).error, 'forbidden');
+  const recorded = ok('logProgress', entry);
+  assert.deepEqual(ok('logProgress', entry), recorded);
+  assert.equal(sheets.get('Progress').getLastRow(), 2);
+  assert.match(recorded.date, /^\d{4}-\d{2}-\d{2}$/);
+  ok('logProgress', payload('book2', book, 'finish', 120));
+  ok('logProgress', payload('book3', book, 'page', 40));
+  const add = ok('logProgress', payload('series1', series, 'episode', 2));
+  ok('logProgress', payload('series2', series, 'episode', 2, 'remove'));
+  const detail = () => admin('adminStudent', {studentId: first, semesterId: firstTerm}).items;
+  assert.equal(detail()[0].page, 40);
+  assert.equal(detail()[0].finished, false);
+  assert.deepEqual(detail()[1].episodes, {});
+  const progress = {studentId: first, semesterId: firstTerm, itemId: series};
+  const {id: corrected} = admin('adminProgress', {...progress, mode: 'edit', eventId: add.eventId,
+    date: '2021-03-10', kind: 'episode', value: 3, operation: 'add'});
+  assert.equal(detail()[1].episodes[3], '2021-03-10');
+  admin('adminProgress', {...progress, mode: 'delete', eventId: corrected});
+  assert.deepEqual(detail()[1].episodes, {});
+  assert.ok(sheets.get('Audit').rows.filter(row => row[2]?.startsWith('progress:')).length === 2);
+  admin('archiveItem', {id: series, semesterId: firstTerm, archived: true});
+  assert.equal(detail()[1].archived, true);
+  assert.equal(ok('home', {token}).children[0].items.length, 1);
+
+  const {id: nextTerm} = admin('startSemester', {name: 'الفصل الثاني', start: '2021-07-01', end: '2021-12-30',
+    sourceId: firstTerm, copyItems: true, roster: [{studentId: first, group: 'فتيان 1'}], makeCurrent: true});
+  const latest = ok('home', {token});
+  assert.equal(latest.semester.id, nextTerm);
+  assert.equal(latest.children[0].group, 'فتيان 1');
+  assert.equal(latest.children[0].items.length, 1);
+  assert.notEqual(latest.children[0].items[0].id, book);
+  assert.equal(latest.children[1].group, '');
+  assert.equal(ok('history', {token, studentId: first, semesterId: firstTerm}).items[0].page, 40);
+  assert.equal(post('history', {token, studentId: outsider, semesterId: firstTerm}).error, 'forbidden');
+  assert.equal(post('logProgress', payload('late', book, 'page', 55)).error, 'semester_changed');
+  assert.deepEqual(ok('logProgress', entry), recorded);
+
+  admin('revokeFamily', {familyId: 'familyA'});
+  assert.equal(post('home', {token}).error, 'unauthorized');
+  assert.equal(ok('home', {token: tokenB}).children.length, 1);
+  admin('revokeAll');
+  assert.equal(post('home', {token: tokenB}).error, 'unauthorized');
+  admin('changePassword', {oldPassword: password, password: 'rotated test password'});
+  assert.equal(post('adminData', {adminToken}).error, 'unauthorized');
+});
+
+test('limits failed name registration per device and globally', () => {
+  const {post} = fixture();
+  for (let i = 0; i < 60; i++) {
+    assert.equal(post('register', {name: 'اسم مجهول تمامًا', deviceId: 'phone' + Math.floor(i / 8)}).error, 'name_unknown');
+    if (i === 7) assert.equal(post('register', {name: 'اسم آخر مجهول', deviceId: 'phone0'}).error, 'rate_limited');
+  }
+  assert.equal(post('register', {name: 'اسم مجهول جديد', deviceId: 'fresh'}).error, 'rate_limited');
+});

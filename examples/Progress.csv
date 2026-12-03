@@ -1,0 +1,3 @@
+Timestamp,Date,StudentId,SemesterId,ItemId,Kind,Value,Action,Source,EventId,RequestId,VoidsEventId
+2026-02-01T14:00:00.000Z,2026-02-01,DEMO0001,SEMDEMO1,ITEMDEM1,page,30,add,parent,EVENT001,,
+2026-02-03T14:00:00.000Z,2026-02-03,DEMO0001,SEMDEMO1,ITEMDEM2,episode,1,add,parent,EVENT002,,

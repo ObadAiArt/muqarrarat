@@ -1,11 +1,11 @@
-// A small SpreadsheetML writer for the six text columns of the weekly report.
+// A small SpreadsheetML writer for the text columns of the weekly report.
 const spreadsheet = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const packageRel = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const types = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.';
 const declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-const widths = [30, 26, 16, 16, 52, 18];
+const widths = [30, 26, 16, 16, 52, 28, 16, 18];
 const encode = new TextEncoder();
 const xmlEscapes = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;'};
 
@@ -26,7 +26,7 @@ function sheetName(raw, used) {
 }
 
 function worksheet(rows) {
-  const lastCell = 'F' + rows.length;
+  const lastCell = String.fromCharCode(64 + widths.length) + rows.length;
   const data = rows.map((row, i) => {
     const cells = row.map((text, column) => {
       const ref = String.fromCharCode(65 + column) + (i + 1);

@@ -9,7 +9,9 @@ const HEADERS = {
 };
 const DEFAULT_GROUPS = ['أشبال', 'فتيان 1', 'فتيان 2'];
 const DAY_MS = 86400000;
-const WEEKLY_REPORT_COLUMNS = ['اسم الطالب', 'الأسبوع', 'بداية الأسبوع', 'نهاية الأسبوع', 'المقرر المُتمّ', 'تاريخ الإتمام'];
+const OLD_WEEKLY_REPORT_COLUMNS = ['اسم الطالب', 'الأسبوع', 'بداية الأسبوع', 'نهاية الأسبوع', 'المقرر المُتمّ', 'تاريخ الإتمام'];
+const WEEKLY_REPORT_COLUMNS = ['اسم الطالب', 'الأسبوع', 'بداية الأسبوع', 'نهاية الأسبوع',
+  'المقرر', 'آخر تقدّم في الأسبوع', 'آخر تحديث', 'تاريخ الإتمام'];
 
 function setup() {
   const initialPassword = ''; // Enter a unique password here, run setup, then clear this line.
@@ -423,19 +425,20 @@ function events_(db, semesterId, studentIds) {
     .sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0) || a.row - b.row);
 }
 
-function state_(item, events, trackCompletion = false) {
+function state_(item, events, trackActivity = false) {
   let page = 0;
   let finished = false;
   let completedDate = '';
   let episodeCount = 0;
   const episodes = {};
+  const updates = [];
   for (const event of events) {
     const wasFinished = finished;
     if (item.type === 'book' && event.action === 'add' && (event.kind === 'page' || event.kind === 'finish')) {
       page = event.kind === 'finish' ? item.total : Math.max(0, Math.min(event.value, item.total));
       finished = page === item.total;
-    }
-    if (item.type === 'series' && event.kind === 'episode' && event.value >= 1 && event.value <= item.total) {
+    } else if (item.type === 'series' && event.kind === 'episode' && ['add', 'remove'].includes(event.action) &&
+        event.value >= 1 && event.value <= item.total) {
       const marked = Object.prototype.hasOwnProperty.call(episodes, event.value);
       if (event.action === 'remove' && marked) {
         delete episodes[event.value];
@@ -445,11 +448,16 @@ function state_(item, events, trackCompletion = false) {
         if (!marked) episodeCount++;
       }
       finished = episodeCount === item.total;
+    } else {
+      continue;
     }
-    if (trackCompletion && wasFinished !== finished) completedDate = finished ? event.date : '';
+    if (trackActivity) {
+      if (wasFinished !== finished) completedDate = finished ? event.date : '';
+      updates.push({date: event.date, amount: item.type === 'book' ? page : episodeCount});
+    }
   }
   const state = {page, finished, episodes, lastDate: events.reduce((max, event) => event.date > max ? event.date : max, '')};
-  if (trackCompletion) state.completedDate = completedDate;
+  if (trackActivity) Object.assign(state, {completedDate, updates});
   return state;
 }
 
@@ -596,6 +604,11 @@ function weeklySheetRows_(db, semester) {
   const end = Date.parse(dateInput_(semester.end));
   check_(end >= start, 'invalid_dates');
   const weekMs = DAY_MS * 7;
+  const weekIndex = date => {
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(date) : NaN;
+    return day >= start && day <= end && new Date(day).toISOString().slice(0, 10) === date
+      ? Math.floor((day - start) / weekMs) : -1;
+  };
   const weeks = Array.from({length: Math.floor((end - start) / weekMs) + 1}, (_, index) => {
     const first = start + weekMs * index;
     return [index + 1, new Date(first).toISOString().slice(0, 10),
@@ -607,18 +620,24 @@ function weeklySheetRows_(db, semester) {
     if (!student.group) continue;
     if (!groups.has(student.group)) groups.set(student.group, [WEEKLY_REPORT_COLUMNS]);
     const rows = groups.get(student.group);
-    const completions = weeks.map(() => []);
+    const activity = weeks.map(() => []);
     for (const item of student.items) {
-      const {completedDate} = state_(item, item.log, true);
-      const day = /^\d{4}-\d{2}-\d{2}$/.test(completedDate) ? Date.parse(completedDate) : NaN;
-      if (day >= start && day <= end && new Date(day).toISOString().slice(0, 10) === completedDate) {
-        completions[Math.floor((day - start) / weekMs)].push([item.title, completedDate]);
+      const {completedDate, updates} = state_(item, item.log, true);
+      const completionWeek = weekIndex(completedDate);
+      const lastByWeek = new Map();
+      for (const update of updates) {
+        const index = weekIndex(update.date);
+        if (index >= 0) lastByWeek.set(index, update);
+      }
+      for (const [index, update] of lastByWeek) {
+        const progress = update.amount + ' من ' + item.total + (item.type === 'book' ? ' صفحة' : ' حلقة');
+        activity[index].push([item.title, progress, update.date, completionWeek === index ? completedDate : '']);
       }
     }
     weeks.forEach((week, index) => {
-      const entries = completions[index];
-      entries.sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0], 'ar'));
-      for (const [title, date] of entries.length ? entries : [['', '']]) rows.push([student.name, ...week, title, date]);
+      const entries = activity[index];
+      entries.sort((a, b) => a[2].localeCompare(b[2]) || a[0].localeCompare(b[0], 'ar'));
+      for (const entry of entries.length ? entries : [['', '', '', '']]) rows.push([student.name, ...week, ...entry]);
     });
   }
   if (!groups.size) groups.set('الإنجازات الأسبوعية', [WEEKLY_REPORT_COLUMNS]);
@@ -642,8 +661,12 @@ function openWeeklySheet_(db, semester, preferredGroup) {
     SpreadsheetApp.flush();
   }
   const width = WEEKLY_REPORT_COLUMNS.length;
-  const hasReportHeader = sheet => sheet.getMaxColumns() >= width &&
-    sheet.getRange(1, 1, 1, width).getDisplayValues()[0].every((value, i) => value === WEEKLY_REPORT_COLUMNS[i]);
+  function reportWidth(sheet) {
+    const header = sheet.getRange(1, 1, 1, Math.min(sheet.getMaxColumns(), width)).getDisplayValues()[0];
+    if (WEEKLY_REPORT_COLUMNS.every((name, i) => header[i] === name)) return width;
+    if (OLD_WEEKLY_REPORT_COLUMNS.every((name, i) => header[i] === name)) return OLD_WEEKLY_REPORT_COLUMNS.length;
+    return 0;
+  }
   const used = new Set();
   const tabs = Array.from(plan, ([group, rows]) => {
     const base = group.replace(/[\x00-\x1f\[\]:*?/\\]/g, ' ').trim().slice(0, 90) || 'مجموعة';
@@ -651,8 +674,15 @@ function openWeeklySheet_(db, semester, preferredGroup) {
     for (let i = 2; used.has(name.toLowerCase()); i++) name = base + ' (' + i + ')';
     used.add(name.toLowerCase());
     const sheet = report.getSheetByName(name);
-    check_(!sheet || !sheet.getLastRow() || hasReportHeader(sheet), 'weekly_sheet_access');
-    return {group, name, rows, sheet};
+    const previousWidth = sheet && sheet.getLastRow() ? reportWidth(sheet) : 0;
+    check_(!sheet || !sheet.getLastRow() || previousWidth, 'weekly_sheet_access');
+    if (previousWidth && previousWidth < width && sheet.getMaxColumns() > previousWidth) {
+      const nextColumns = Math.min(width, sheet.getMaxColumns()) - previousWidth;
+      const extra = sheet.getRange(1, previousWidth + 1, sheet.getLastRow(), nextColumns);
+      check_(!extra.getFormulas().some(row => row.some(Boolean)) &&
+        !extra.getValues().some(row => row.some(value => value !== '')), 'weekly_sheet_access');
+    }
+    return {group, name, rows, sheet, previousWidth};
   });
 
   const initialTabs = report.getSheets();
@@ -665,21 +695,25 @@ function openWeeklySheet_(db, semester, preferredGroup) {
     }
     const sheet = tab.sheet;
     if (sheet.isSheetHidden()) sheet.showSheet();
+    const columnsNeeded = width - sheet.getMaxColumns();
+    if (columnsNeeded > 0) sheet.insertColumnsAfter(sheet.getMaxColumns(), columnsNeeded);
     const needed = tab.rows.length - sheet.getMaxRows();
     if (needed > 0) sheet.insertRowsAfter(sheet.getMaxRows(), needed);
     const lastRow = sheet.getLastRow();
     const extra = lastRow - tab.rows.length;
-    if (!lastRow) {
+    if (tab.previousWidth !== width) {
       sheet.setRightToLeft(true).setFrozenRows(1);
-      [215, 90, 125, 125, 350, 125].forEach((size, i) => sheet.setColumnWidth(i + 1, size));
+      [215, 90, 125, 125, 350, 210, 125, 125].forEach((size, i) => sheet.setColumnWidth(i + 1, size));
       sheet.getRange(1, 1, 1, width).setFontWeight('bold').setBackground('#eeeeee');
     }
     sheet.getRange(1, 1, tab.rows.length, width).setValues(tab.rows.map(row => row.map(literal_)));
     if (extra > 0) sheet.getRange(tab.rows.length + 1, 1, extra, width).clearContent();
   }
   for (const sheet of initialTabs) {
-    if (used.has(sheet.getName().toLowerCase()) || !hasReportHeader(sheet)) continue;
-    if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, width).clearContent();
+    if (used.has(sheet.getName().toLowerCase())) continue;
+    const previousWidth = reportWidth(sheet);
+    if (!previousWidth) continue;
+    if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, previousWidth).clearContent();
     if (!sheet.isSheetHidden()) sheet.hideSheet();
   }
   const tab = tabs.find(entry => entry.group === preferredGroup) || tabs[0];
@@ -961,13 +995,25 @@ function dispatch_(db, action, req) {
   switch (action) {
     case 'adminData': return adminData_(db, semester_(db, req));
     case 'adminOverview': return overview_(db, semester_(db, req), req.includeProgress === true);
-    case 'adminOpenWeeklySheet': return openWeeklySheet_(db, semester_(db, req), string_(req.group, 40, true));
+    case 'adminOpenWeeklySheet':
+    case 'adminOpenWeeklyActivitySheet':
+      return openWeeklySheet_(db, semester_(db, req), string_(req.group, 40, true));
     case 'adminStudent': return adminStudent_(db, semester_(db, req), id_(req.studentId));
     case 'saveStudent': return saveStudent_(db, req);
     case 'bulkStudents': return bulkStudents_(db, req);
     case 'deleteStudent': return deleteStudent_(db, req);
     case 'groupSiblings': return groupSiblings_(db, req);
     case 'saveItem': return saveItem_(db, semester_(db, req), req);
+    case 'deleteItem': {
+      const semester = semester_(db, req);
+      const id = id_(req.id);
+      const item = db.rows('Items').find(row => row.ItemId === id && row.SemesterId === semester?.id);
+      check_(item, 'unavailable');
+      check_(!db.rows('Progress').some(row => row.ItemId === id && row.SemesterId === semester.id), 'item_has_progress');
+      db.book.getSheetByName('Items').deleteRow(item._row);
+      audit_(db, action, {id, semesterId: semester.id, title: item.Title});
+      return {};
+    }
     case 'reorderItems': return reorderItems_(db, semester_(db, req), req);
     case 'archiveItem': {
       const semester = semester_(db, req);

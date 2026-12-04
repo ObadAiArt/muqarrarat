@@ -26,38 +26,48 @@ export function semesterWeeks(semester) {
   });
 }
 
-function completionDay(item) {
+function itemActivity(item) {
   const episodes = new Set();
   let complete = false;
-  let day = '';
+  let completedDate = '';
+  const updates = [];
   for (const event of item.log) {
-    let next;
+    let amount;
     if (item.type === 'book' && event.action === 'add' && (event.kind === 'finish' || event.kind === 'page')) {
-      next = event.kind === 'finish' || event.value >= item.total;
-    } else if (item.type === 'series' && event.kind === 'episode' && event.value >= 1 && event.value <= item.total) {
+      amount = event.kind === 'finish' ? item.total : Math.max(0, Math.min(event.value, item.total));
+    } else if (item.type === 'series' && event.kind === 'episode' && ['add', 'remove'].includes(event.action) &&
+        event.value >= 1 && event.value <= item.total) {
       if (event.action === 'add') episodes.add(event.value);
-      else if (event.action === 'remove') episodes.delete(event.value);
-      next = episodes.size === item.total;
+      else episodes.delete(event.value);
+      amount = episodes.size;
     } else {
       continue;
     }
-    if (next && !complete) day = event.date;
-    else if (!next) day = '';
+    const next = amount === item.total;
+    if (next && !complete) completedDate = event.date;
+    else if (!next) completedDate = '';
     complete = next;
+    updates.push({date: event.date, amount, finished: complete});
   }
-  return day;
+  return {updates, completedDate};
 }
 
-export function weeklyCompletions(weeks, items) {
+export function weeklyActivity(weeks, items) {
   if (!weeks.length) return [];
   const start = dayNumber(weeks[0].start);
   const end = dayNumber(weeks.at(-1).end);
   const buckets = weeks.map(() => []);
   for (const item of items) {
-    const date = completionDay(item);
-    const day = dayNumber(date);
-    if (day >= start && day <= end) {
-      buckets[Math.floor((day - start) / WEEK_DAYS)].push({title: item.title, type: item.type, date});
+    const {updates, completedDate} = itemActivity(item);
+    const completionWeek = Math.floor((dayNumber(completedDate) - start) / WEEK_DAYS);
+    const lastByWeek = new Map();
+    for (const update of updates) {
+      const day = dayNumber(update.date);
+      if (day >= start && day <= end) lastByWeek.set(Math.floor((day - start) / WEEK_DAYS), update);
+    }
+    for (const [index, update] of lastByWeek) {
+      buckets[index].push({title: item.title, type: item.type, total: item.total, ...update,
+        completedDate: index === completionWeek ? completedDate : ''});
     }
   }
   return buckets.map(entries => entries.sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title, 'ar')));
@@ -74,15 +84,17 @@ export function weeklyWorkbookSheets(weeks, groups, students) {
   return Array.from(byGroup, ([name, roster]) => ({
     name,
     rows: [
-      [t.name, t.week, t.weekStart, t.weekEnd, t.completedItem, t.completionDate],
+      [t.name, t.week, t.weekStart, t.weekEnd, t.item, t.weeklyProgress, t.lastUpdate, t.completionDate],
       ...roster.sort((a, b) => a.name.localeCompare(b.name, 'ar')).flatMap(student => {
-        const completions = weeklyCompletions(weeks, student.items);
+        const activity = weeklyActivity(weeks, student.items);
         return weeks.flatMap((week, index) => {
           const columns = [student.name, week.label, week.start, week.end];
-          const entries = completions[index];
+          const entries = activity[index];
           return entries.length
-            ? entries.map(entry => [...columns, entry.title, entry.date])
-            : [[...columns, '', '']];
+            ? entries.map(entry => [...columns, entry.title,
+              (entry.type === 'book' ? t.progressPages : t.progressEpisodes)(entry.amount, entry.total),
+              entry.date, entry.completedDate])
+            : [[...columns, '', '', '', '']];
         });
       })
     ]

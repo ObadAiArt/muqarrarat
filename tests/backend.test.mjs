@@ -73,6 +73,8 @@ function sheetMock(name, id) {
         getValues: () => Array.from({length: height}, (_, i) =>
           Array.from({length: width}, (_, j) => rows[row + i - 1]?.[column + j - 1] ?? '')),
         getDisplayValues: () => range.getValues().map(line => line.map(String)),
+        getFormulas: () => range.getValues().map(line => line.map(value =>
+          typeof value === 'string' && value.startsWith('=') ? value : '')),
         setValues(values) {
           assert.equal(values.length, height);
           values.forEach((value, i) => {
@@ -279,22 +281,35 @@ test('opens a private per-semester workbook, refreshes its tabs and rejects pare
   });
   const {token} = ok('register', {name:'طالب تجريبي', deviceId:'test-phone'});
   assert.equal(post('adminOpenWeeklySheet', {adminToken:token, semesterId}).error, 'unauthorized');
-  const result = admin('adminOpenWeeklySheet', {semesterId, group:'فتيان 1'});
+  const result = admin('adminOpenWeeklyActivitySheet', {semesterId, group:'فتيان 1'});
   assert.equal(result.url, 'https://docs.google.com/spreadsheets/d/report-1/edit#gid=1');
   assert.equal(reports.size, 1);
   const report = reports.get('report-1');
   assert.deepEqual(report.getSheets().map(sheet => sheet.getName()), ['أشبال','فتيان 1','فتيان 2']);
   const group = report.getSheetByName('فتيان 1');
-  assert.deepEqual(group.getRange(2, 1, 2, 6).getValues(), [
-    ['طالب تجريبي', 1, '2021-01-01', '2021-01-07', '', ''],
-    ['طالب تجريبي', 2, '2021-01-08', '2021-01-10', 'كتاب تجريبي', '2021-01-08']
+  assert.deepEqual(group.getRange(2, 1, 2, 8).getValues(), [
+    ['طالب تجريبي', 1, '2021-01-01', '2021-01-07', '', '', '', ''],
+    ['طالب تجريبي', 2, '2021-01-08', '2021-01-10', 'كتاب تجريبي', '10 من 10 صفحة', '2021-01-08','2021-01-08']
   ]);
   admin('adminProgress', {semesterId, studentId, itemId, mode:'delete', eventId});
+  const previousHeader = ['اسم الطالب', 'الأسبوع', 'بداية الأسبوع', 'نهاية الأسبوع', 'المقرر المُتمّ', 'تاريخ الإتمام'];
+  group.getRange(1, 1, 1, 6).setValues([previousHeader]);
+  group.getRange(1, 7, 3, 2).clearContent();
+  admin('adminProgress', {
+    semesterId, studentId, itemId, mode:'add', kind:'page', value:7, operation:'add', date:'2021-01-09'
+  });
   assert.deepEqual(admin('adminOpenWeeklySheet', {semesterId, group:'فتيان 1'}), result);
-  assert.equal(group.getRange(3, 5).getValues()[0][0], '');
+  assert.deepEqual(group.getRange(3, 5, 1, 4).getValues()[0],
+    ['كتاب تجريبي', '7 من 10 صفحة', '2021-01-09', '']);
   assert.equal(reports.size, 1);
   const registry = sheets.get('Settings').rows.findIndex(row => row?.[0] === 'WeeklyReport:' + semesterId);
   sheets.get('Settings').getRange(registry + 1, 2).setValue('test-sheet');
   const {token: adminToken} = ok('adminLogin', {password:'local test password only', deviceId:'second-desk'});
   assert.equal(post('adminOpenWeeklySheet', {adminToken, semesterId}).error, 'weekly_sheet_access');
+  assert.equal(post('deleteItem', {adminToken:token, semesterId, id:itemId}).error, 'unauthorized');
+  assert.equal(post('deleteItem', {adminToken, semesterId, id:itemId}).error, 'item_has_progress');
+  const {id: empty} = admin('saveItem', {semesterId, title:'كتاب زائد', type:'book', total:20, groups:['فتيان 1']});
+  admin('deleteItem', {semesterId, id:empty});
+  assert.deepEqual(admin('adminData', {semesterId}).items.map(row => row.id), [itemId]);
+  assert.equal(sheets.get('Audit').rows.at(-1)[2], 'deleteItem');
 });

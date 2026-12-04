@@ -3,7 +3,7 @@ import {
   api, app, badge, brand, button, check, confirm, date, deviceId, digits, el, footer, get, input,
   label, loading, message, notice, number, option, routeFocus, showDialog, store, top
 } from './ui.js';
-import {semesterWeeks, weeklyCompletions, weeklyWorkbookSheets} from './weekly.js';
+import {semesterWeeks, weeklyActivity, weeklyWorkbookSheets} from './weekly.js';
 import {createWeeklyXlsx} from './xlsx.js';
 
 const views = ['overview', 'students', 'curriculum', 'semesters', 'settings'];
@@ -192,7 +192,8 @@ async function quick(action, payload, question) {
   catch (error) {
     const target = notice('', 'error');
     app.prepend(target);
-    failure(error, target);
+    if (action === 'deleteItem' && error.code === 'invalid') target.textContent = t.deleteItemUpdate;
+    else failure(error, target);
   } finally { busy = false; }
 }
 
@@ -340,7 +341,7 @@ function weeklyReport(semester, groups, group = '') {
     errorBox.textContent = '';
     fallback.hidden = true;
     try {
-      const result = await request('adminOpenWeeklySheet', {semesterId: semester.id, group});
+      const result = await request('adminOpenWeeklyActivitySheet', {semesterId: semester.id, group});
       if (token !== adminToken) return;
       const destination = new URL(result.url);
       if (destination.origin !== 'https://docs.google.com' ||
@@ -435,7 +436,8 @@ function curriculum() {
       button(t.orderEarlier, () => reorder(index, -1), 'button ghost', {disabled: index === 0}),
       button(t.orderLater, () => reorder(index, 1), 'button ghost', {disabled: index === data.items.length - 1}),
       button(item.archived ? t.restore : t.archive, () => quick('archiveItem',
-        {id: item.id, archived: !item.archived}, item.archived ? '' : t.archivePrompt), 'button ghost'))))) : notice(t.noItems));
+        {id: item.id, archived: !item.archived}, item.archived ? '' : t.archivePrompt), 'button ghost'),
+      button(t.deleteItem, () => quick('deleteItem', {id: item.id}, t.deleteItemPrompt(item.title)), 'button danger'))))) : notice(t.noItems));
 }
 
 function semesterFields(term) {
@@ -600,24 +602,30 @@ function timeline(student, item) {
 function studentWeeks(student, semester) {
   const weeks = semesterWeeks(semester);
   if (!weeks.length) return null;
-  const completions = weeklyCompletions(weeks, student.items);
-  const latest = completions.findLastIndex(entries => entries.length);
+  const activity = weeklyActivity(weeks, student.items);
+  const latest = activity.findLastIndex(entries => entries.length);
   const currentWeek = weeks.findIndex(week => student.today >= week.start && student.today <= week.end);
   const openWeek = latest >= 0 ? latest : Math.max(currentWeek, 0);
 
   return el('section', {class: 'panel stack weekly-progress'},
     el('div', {class: 'section-heading'}, el('h2', null, t.weeklyAchievements), weeklyReport(semester, data.groups, student.group)),
     el('div', null, weeks.map((week, index) => {
-      const entries = completions[index];
+      const entries = activity[index];
       return el('details', {open: index === openWeek},
         el('summary', null, el('span', {class: 'weekly-heading'}, week.label,
           el('span', {class: 'weekly-dates muted small'}, date(week.start), ' – ', date(week.end)),
           el('span', {class: 'badge badge-1'}, number(entries.length)))),
-        entries.length ? el('ul', {class: 'log-list'}, entries.map(entry => el('li', {class: 'toolbar'},
-          el('span', {class: 'row'}, el('strong', null, entry.title),
-            el('span', {class: 'badge ' + (entry.type === 'book' ? 'badge-0' : 'badge-1')},
-              entry.type === 'book' ? t.book : t.series)),
-          date(entry.date)))) : el('p', {class: 'muted small weekly-empty'}, t.noWeeklyCompletions));
+        entries.length ? el('ul', {class: 'log-list'}, entries.map(entry => {
+          const progress = (entry.type === 'book' ? t.progressPages : t.progressEpisodes)(number(entry.amount), number(entry.total));
+          const status = entry.completedDate ? t.completedThisWeek : entry.finished ? t.completeAtWeekEnd : t.inProgress;
+          return el('li', {class: 'toolbar'},
+            el('div', {class: 'stack-sm'}, el('div', {class: 'row'}, el('strong', null, entry.title),
+              el('span', {class: 'badge ' + (entry.finished ? 'badge-1' : 'badge-0')}, status)),
+            el('p', {class: 'muted'}, progress)),
+            el('div', {class: 'stack-sm small'},
+              entry.completedDate !== entry.date ? el('div', {class: 'row'}, t.lastUpdate, date(entry.date)) : null,
+              entry.completedDate ? el('div', {class: 'row'}, t.completionDate, date(entry.completedDate)) : null));
+        })) : el('p', {class: 'muted small weekly-empty'}, t.noWeeklyActivity));
     })));
 }
 

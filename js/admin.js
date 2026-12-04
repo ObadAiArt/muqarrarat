@@ -250,23 +250,27 @@ function bulkStudents() {
 
 function siblings() {
   const chosen = new Map();
-  const select = el('select', {name: 'familyId', required: true});
-  function choices() {
-    const previous = select.value;
-    select.replaceChildren(option('', t.selectFamily, !previous),
-      [...new Set(chosen.values())].filter(Boolean).map(id => option(id, id, id === previous)));
-  }
-  choices();
+  const select = el('select', {name: 'familyId'});
+  const familyField = label(t.siblingFamily, select);
+  familyField.hidden = true;
   openForm(t.groupSiblings, [el('p', null, t.chooseSiblings),
     el('div', {class: 'stack-sm choice-list'}, [...data.students].sort(byName).map(student =>
-      check(student.name + ' · ' + student.familyId, {name: 'ids', value: student.id, onchange: event => {
+      check(student.name, {name: 'ids', value: student.id, onchange: event => {
         if (event.target.checked) chosen.set(student.id, student.familyId);
         else chosen.delete(student.id);
-        choices();
+        const families = [...new Set(chosen.values())].filter(Boolean);
+        const preferred = families.includes(select.value) ? select.value : families[0];
+        select.replaceChildren(...families.map(familyId => option(familyId,
+          data.students.filter(entry => entry.familyId === familyId).map(entry => entry.name).join('، '),
+          familyId === preferred)));
+        familyField.hidden = chosen.size < 2 || families.length < 2;
       }}))),
-    label(t.family, select)
-  ], async fields => update('groupSiblings', {ids: fields.getAll('ids'), familyId: fields.get('familyId')}),
-  t.groupSiblings);
+    familyField
+  ], async fields => {
+    const ids = fields.getAll('ids');
+    if (ids.length < 2) throw Object.assign(new Error('choose_siblings'), {code: 'choose_siblings'});
+    await update('groupSiblings', {ids, familyId: fields.get('familyId')});
+  }, t.groupSiblings);
 }
 
 async function exportStudents() {

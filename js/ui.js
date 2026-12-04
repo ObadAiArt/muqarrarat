@@ -87,7 +87,9 @@ export async function api(action, fields = {}) {
   } catch {
     throw Object.assign(new Error('network'), {code: 'network'});
   } finally { clearTimeout(timeout); }
-  if (!result.ok) throw Object.assign(new Error(result.error), {code: result.error});
+  if (!result.ok) throw Object.assign(new Error(result.error), {
+    code: result.error, matchesTwoPartNames: result.matchesTwoPartNames === true
+  });
   return result.data;
 }
 

@@ -30,6 +30,18 @@ test('accepts a triple or full name, treats Abdullah variants alike and preserve
   assert.deepEqual(matches('احمد', people), []);
 });
 
+test('matches the first and last names of short records after stronger matches are exhausted', () => {
+  const people = ['أُنْس الرِّئَة', 'عمر عبدالله', 'أحمد سالم الهادي', 'أنس مهند الرئة']
+    .map(FullName => ({FullName}));
+  assert.deepEqual(matches('  ٱنس\u200bعِماد  الريه  ', people), [people[0].FullName]);
+  assert.deepEqual(matches('عُمَر خالد عـبد الله', people), [people[1].FullName]);
+  assert.deepEqual(matches('أنس مهند الرئة', people), [people[3].FullName]);
+  assert.deepEqual(matches('أحمد صالح الهادي', people), []);
+  assert.deepEqual(matches('أُنْس', people), []);
+  assert.deepEqual(matches('أنس عماد الرئة', [...people, {FullName: 'انس الريه'}]),
+    [people[0].FullName, 'انس الريه']);
+});
+
 function sheetMock() {
   const rows = [];
   let capacity = 40;

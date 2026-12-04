@@ -62,8 +62,7 @@ function ownEntries() {
 
 function shell() {
   top.className = 'topbar';
-  top.replaceChildren(el('div', {class: 'shell top-inner'}, brand('./'),
-    screen === 'register' ? el('a', {class: 'top-link', href: 'admin.html'}, t.admin) : null));
+  top.replaceChildren(el('div', {class: 'shell top-inner'}, brand('./')));
   footer.replaceChildren(...(screen === 'register' ? [] : [button(t.sharedDevice, signOut, 'button ghost')]));
 }
 
@@ -97,6 +96,21 @@ function setSession(nextToken, note = '') {
   if (token) refresh();
 }
 
+async function registerName(name) {
+  const device = deviceId();
+  try {
+    return await api('register', {name, deviceId: device});
+  } catch (error) {
+    // Older Apps Script deployments can still check an exact two-part name.
+    if (error.code !== 'name_unknown' || error.matchesTwoPartNames) throw error;
+    const parts = name.normalize('NFKC').replace(/[\u200b-\u200d\u2060\ufeff]/g, ' ')
+      .replace(/[\u0610-\u061a\u0640\u064b-\u065f\u0670\u06d6-\u06ed]/g, '')
+      .replace(/(^|\s)عبد\s+(?=[اأإآٱ]ل\p{L})/gu, '$1عبد').trim().split(/\s+/);
+    if (parts.length < 3) throw error;
+    return api('register', {name: parts[0] + ' ' + parts.at(-1), deviceId: device});
+  }
+}
+
 function registration() {
   const name = input({
     id: 'student-name', name: 'student-name', type: 'text', required: true, maxlength: 160,
@@ -122,7 +136,7 @@ function registration() {
     const minimum = new Promise(resolve => setTimeout(resolve, 625));
     const currentSession = session;
     try {
-      const result = await api('register', {name: value, deviceId: deviceId()});
+      const result = await registerName(value);
       await minimum;
       if (session !== currentSession) return;
       screen = 'confirmation';

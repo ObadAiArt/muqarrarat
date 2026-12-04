@@ -57,7 +57,9 @@ function doPost(e) {
     return json_({ok: true, data});
   } catch (error) {
     if (!error.code) console.error('Request failed', error.name);
-    return json_({ok: false, error: error.code || 'server'});
+    const response = {ok: false, error: error.code || 'server'};
+    if (error.code === 'name_unknown') response.matchesTwoPartNames = true;
+    return json_(response);
   }
 }
 
@@ -238,14 +240,22 @@ function nameParts_(name) {
 function matchName_(name, students) {
   const typed = normalizeName_(name);
   if (!typed) return [];
-  const parts = nameParts_(typed);
-  const match = (same) => students.filter(student => {
-    const stored = normalizeName_(student.FullName);
-    const abbreviated = nameParts_(stored).slice(0, 3).join(' ');
-    return same(stored, typed) || (parts.length >= 3 && same(abbreviated, parts.join(' ')));
+  const typedParts = nameParts_(typed);
+  const normalized = students.map(student => {
+    const name = normalizeName_(student.FullName);
+    return {student, name, parts: nameParts_(name)};
   });
+  const match = (same) => normalized.filter(({name, parts}) =>
+    same(name, typed) || (typedParts.length >= 3 && same(parts.slice(0, 3).join(' '), typedParts.join(' '))));
   const exact = match((a, b) => a === b);
-  return exact.length ? exact : match((a, b) => a.replace(/ /g, '') === b.replace(/ /g, ''));
+  if (exact.length) return exact.map(row => row.student);
+  const compact = match((a, b) => a.replace(/ /g, '') === b.replace(/ /g, ''));
+  if (compact.length || typedParts.length < 3) return compact.map(row => row.student);
+
+  // Only short records can match by their first and last names. Keep duplicate matches ambiguous.
+  return normalized.filter(({parts}) =>
+    parts.length === 2 && parts[0] === typedParts[0] && parts[1] === typedParts[typedParts.length - 1])
+    .map(row => row.student);
 }
 
 function digest_(text) {
@@ -603,7 +613,7 @@ function saveStudent_(db, req) {
   check_(!req.id || student, 'unavailable');
   const id = student?.StudentId || uid_();
   const name = string_(req.name, 160);
-  check_(nameParts_(normalizeName_(name)).length >= 3, 'short_name');
+  check_(normalizeName_(name).split(' ').length >= 2, 'short_name');
   const family = req.familyId ? id_(req.familyId) : student?.FamilyId || uid_();
   const notes = string_(req.notes, 1500, true);
   check_(typeof req.active === 'boolean');
@@ -629,7 +639,7 @@ function bulkStudents_(db, req) {
   const rows = req.students.map(entry => {
     check_(entry && typeof entry === 'object');
     const name = string_(entry.name, 160);
-    check_(nameParts_(normalizeName_(name)).length >= 3, 'short_name');
+    check_(normalizeName_(name).split(' ').length >= 2, 'short_name');
     const group = string_(entry.group, 40, true);
     check_(!group || (semester && db.groups.includes(group)), 'invalid_group');
     const family = entry.familyId ? id_(entry.familyId) : uid_();

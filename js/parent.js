@@ -3,6 +3,7 @@ import {
   api, app, badge, brand, button, confirm, date, deviceId, digits, el, footer, get, input,
   label, loading, message, notice, number, readJson, routeFocus, store, top, uid
 } from './ui.js';
+import {canShowInstallGuide, offerInstallGuide, showInstallGuide} from './install.js';
 
 let token = get('parent-token');
 let snapshot = cachedHome(token);
@@ -63,7 +64,10 @@ function ownEntries() {
 function shell() {
   top.className = 'topbar';
   top.replaceChildren(el('div', {class: 'shell top-inner'}, brand('./')));
-  footer.replaceChildren(...(screen === 'register' ? [] : [button(t.sharedDevice, signOut, 'button ghost')]));
+  const install = screen === 'app' && snapshot && canShowInstallGuide()
+    ? button(t.installFooter, showInstallGuide, 'button ghost', {'data-install-guide': true}) : null;
+  footer.replaceChildren(...(screen === 'register' ? [] : [install,
+    button(t.sharedDevice, signOut, 'button ghost')].filter(Boolean)));
 }
 
 async function signOut() {
@@ -409,6 +413,7 @@ async function refresh(quiet = false) {
     if (changed) historyCache.clear();
     cacheHome();
     if (needsRender) render();
+    if (!quiet) offerInstallGuide();
   } catch (error) {
     if (session !== currentSession) return;
     if (error.code === 'unauthorized') resetSession(message(error));

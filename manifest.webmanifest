@@ -1,0 +1,17 @@
+{
+  "name": "جيل الأمل · متابعة المقررات",
+  "short_name": "جيل الأمل",
+  "description": "متابعة قراءة الكتب ومشاهدة المقررات المنزلية لأبناء جيل الأمل.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#fbf8ee",
+  "background_color": "#fbf8ee",
+  "icons": [
+    {"src": "assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "assets/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}

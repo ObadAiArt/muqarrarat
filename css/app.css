@@ -39,6 +39,7 @@ img { max-width: 100%; }
 main { flex: 1; padding-block: clamp(24px, 5vw, 62px); }
 #footer { min-height: 68px; display: flex; align-items: center; justify-content: center; border-top: 1px solid var(--line); }
 #footer:empty, #top:empty { display: none; }
+.parent #footer { flex-wrap: wrap; gap: 4px; padding-block: 4px; }
 .topbar { background: var(--card); border-bottom: 2px solid var(--ink); }
 .top-inner, .row, .actions, .toolbar, .section-heading, .brand { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .top-inner, .toolbar, .section-heading { justify-content: space-between; }
@@ -180,6 +181,40 @@ tbody tr:hover { background: #f3efe3; }
 dialog { width: min(620px, calc(100% - 28px)); max-height: 90dvh; padding: 20px; border: 2px solid var(--ink); border-radius: var(--radius); background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
 dialog::backdrop { background: #1b1b1b88; }
 .dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+.install-guide-body {
+  display: grid; grid-template-columns: minmax(125px, .8fr) minmax(0, 1.2fr); align-items: center; gap: 22px;
+}
+.install-illustration { display: grid; justify-items: center; gap: 10px; margin: 0; }
+.install-illustration figcaption { font-size: .9rem; font-weight: 700; text-align: center; }
+.install-phone {
+  display: flex; flex-direction: column; justify-content: space-between; gap: 9px;
+  width: min(100%, 174px); aspect-ratio: .68; padding: 10px;
+  border: 2px solid var(--ink); border-radius: 24px; box-shadow: var(--shadow);
+  background: linear-gradient(155deg, #d3efec, #a5cfcb);
+}
+.install-phone-top {
+  width: 32%; height: 5px; margin-inline: auto; border-radius: 5px; background: var(--ink);
+}
+.install-phone-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px 4px; justify-items: center; }
+.install-app-placeholder {
+  width: 76%; max-width: 32px; aspect-ratio: 1;
+  border: 1px solid var(--ink); border-radius: 27%; background: #f0ce6a;
+}
+.install-app-placeholder:nth-child(3n + 1) { background: #f5d3c3; }
+.install-app-placeholder:nth-child(3n + 2) { background: #ddcfe5; }
+.install-app-feature {
+  display: grid; justify-items: center; gap: 3px; width: 100%; padding: 3px;
+  border: 1px dashed var(--ink); border-radius: 9px; background: #f9e9b5;
+  font-size: .58rem; font-weight: 700; text-align: center; line-height: 1.25; white-space: nowrap;
+}
+.install-app-feature img { width: 100%; max-width: 48px; height: auto; border-radius: 22%; }
+.install-phone-dock {
+  display: flex; justify-content: space-around; align-items: center; gap: 6px;
+  padding: 5px 8px; border: 1px solid #12646a; border-radius: 12px; background: #fffdf6aa;
+}
+.install-phone-dock .install-app-placeholder { width: 22%; max-width: 20px; }
+.install-steps { margin: 0; padding-inline-start: 1.4em; display: grid; gap: 8px; }
+.install-steps li::marker { color: var(--teal-text); font-weight: 700; }
 .roster-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(105px, 45%); gap: 8px; align-items: center; padding-block: 5px; }
 .admin .toolbar > .field { min-width: min(100%, 190px); }
 .admin .top-inner .field { width: min(100%, 230px); }
@@ -195,6 +230,11 @@ dialog::backdrop { background: #1b1b1b88; }
   .brand span { padding-inline-start: 8px; }
   .top-inner { gap: 6px; }
   .hero { min-height: 260px; gap: 18px; }
+  .install-guide-body { grid-template-columns: 1fr; gap: 16px; }
+  .install-illustration { grid-template-columns: 108px minmax(0, 1fr); align-items: center; gap: 14px; }
+  .install-illustration figcaption { text-align: start; }
+  .install-phone { padding: 8px; border-radius: 18px; }
+  .install-app-feature { font-size: .5rem; gap: 2px; padding: 2px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }

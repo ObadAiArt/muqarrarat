@@ -65,6 +65,16 @@ export const t = {
   entryKind: 'نوع الإدخال', finishEntry: 'إتمام الكتاب', markedEpisodes: 'الحلقات المسجّلة',
   firstDate: 'أول تسجيل', lastDate: 'آخر تسجيل', duration: days => 'المدة بينهما ' + days + ' يومًا',
   bySupervisor: 'المشرف', byParent: 'ولي الأمر', groupBySemester: 'المجموعات حسب الفصل',
+  weeklyAchievements: 'الإنجازات الأسبوعية', week: 'الأسبوع',
+  weekStart: 'بداية الأسبوع', weekEnd: 'نهاية الأسبوع', completedItem: 'المقرر المُتمّ', completionDate: 'تاريخ الإتمام',
+  weekLabel: index => 'الأسبوع ' + index,
+  weekOrdinals: [
+    'الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس', 'السابع', 'الثامن', 'التاسع', 'العاشر',
+    'الحادي عشر', 'الثاني عشر', 'الثالث عشر', 'الرابع عشر', 'الخامس عشر',
+    'السادس عشر', 'السابع عشر', 'الثامن عشر', 'التاسع عشر', 'العشرون'
+  ],
+  noWeeklyCompletions: 'لم يُسجَّل إتمام أي مقرر في هذا الأسبوع.',
+  exportWeekly: 'تنزيل التقرير الأسبوعي (Excel)', preparingWeekly: 'جارٍ إعداد التقرير…',
   timezone: 'المنطقة الزمنية', groupNames: 'أسماء المجموعات (اسم في كل سطر)',
   devices: 'أجهزة أولياء الأمور', revokeFamily: 'إلغاء أجهزة الأسرة', revokeAll: 'إلغاء أجهزة جميع الأسر',
   revokeFamilyPrompt: 'إلغاء تسجيل أجهزة هذه الأسرة؟ سيحتاج ولي الأمر إلى التعريف بنفسه مجددًا.',

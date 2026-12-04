@@ -549,7 +549,7 @@ function semester_(db, req) {
   return semester;
 }
 
-function overview_(db, semester) {
+function overview_(db, semester, includeProgress) {
   if (!semester) return [];
   const today = isoDay_(new Date(), db.zone);
   const roster = new Map(roster_(db, semester.id).map(row => [row.StudentId, row.Group]));
@@ -563,11 +563,18 @@ function overview_(db, semester) {
   return db.rows('Students').filter(row => roster.has(row.StudentId)).map(row => {
     const group = roster.get(row.StudentId);
     const log = byStudent.get(row.StudentId) || [];
-    const assigned = childItems_(items, group, log, false);
+    const records = childItems_(items, group, log, includeProgress);
+    const assigned = includeProgress ? records.filter(item => item.assigned && !item.archived) : records;
     const lastDate = log.reduce((max, event) => event.date > max ? event.date : max, '');
-    return {id: row.StudentId, name: row.FullName, group, active: bool_(row.Active),
+    const student = {id: row.StudentId, name: row.FullName, group, active: bool_(row.Active),
       finished: assigned.filter(item => item.finished).length, total: assigned.length, lastDate,
       days: lastDate ? Math.max(0, Math.round((Date.parse(today) - Date.parse(lastDate)) / DAY_MS)) : null};
+    if (includeProgress) {
+      student.items = records.filter(item => item.log.length).map(({title, type, total, log}) => ({
+        title, type, total, log: log.map(({date, kind, value, action}) => ({date, kind, value, action}))
+      }));
+    }
+    return student;
   });
 }
 
@@ -845,7 +852,7 @@ function dispatch_(db, action, req) {
   supervisorAuth_(db, req.adminToken);
   switch (action) {
     case 'adminData': return adminData_(db, semester_(db, req));
-    case 'adminOverview': return overview_(db, semester_(db, req));
+    case 'adminOverview': return overview_(db, semester_(db, req), req.includeProgress === true);
     case 'adminStudent': return adminStudent_(db, semester_(db, req), id_(req.studentId));
     case 'saveStudent': return saveStudent_(db, req);
     case 'bulkStudents': return bulkStudents_(db, req);

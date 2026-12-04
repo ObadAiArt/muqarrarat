@@ -3,6 +3,8 @@ import {
   api, app, badge, brand, button, check, confirm, date, deviceId, digits, el, footer, get, input,
   label, loading, message, notice, number, option, routeFocus, showDialog, store, top
 } from './ui.js';
+import {semesterWeeks, weeklyCompletions, weeklyWorkbookSheets} from './weekly.js';
+import {createWeeklyXlsx} from './xlsx.js';
 
 const views = ['overview', 'students', 'curriculum', 'semesters', 'settings'];
 let token = get('admin-token');
@@ -219,7 +221,7 @@ function overview(entries) {
       table([t.name, t.group, t.progress, t.lastActivity], rows));
   }
   paint();
-  return el('section', {class: 'stack'}, heading(t.overview), region);
+  return el('section', {class: 'stack'}, heading(t.overview, weeklyExport(current(), data.groups)), region);
 }
 
 function editStudent(student) {
@@ -273,20 +275,58 @@ function siblings() {
   }, t.groupSiblings);
 }
 
+function download(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = el('a', {href: url, download: filename});
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function exportStudents() {
   try {
     const {csv} = await request('exportCsv');
-    const url = URL.createObjectURL(new Blob(['\ufeff', csv], {type: 'text/csv;charset=utf-8'}));
-    const link = el('a', {href: url, download: 'students.csv'});
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    download(new Blob(['\ufeff', csv], {type: 'text/csv;charset=utf-8'}), 'students.csv');
   } catch (error) {
     const target = notice('', 'error');
     app.prepend(target);
     failure(error, target);
   }
+}
+
+function weeklyExport(semester, groups) {
+  const weeks = semesterWeeks(semester);
+  if (!weeks.length) return null;
+  const errorBox = notice('', 'error');
+  const action = button(t.exportWeekly, async () => {
+    const adminToken = token;
+    const fields = {adminToken, semesterId: semester.id};
+    action.disabled = true;
+    action.textContent = t.preparingWeekly;
+    errorBox.textContent = '';
+    try {
+      const students = await api('adminOverview', {...fields, includeProgress: true});
+      const missing = students.filter(student => !Array.isArray(student.items));
+      // Older script deployments return only totals in the overview.
+      for (let index = 0; index < missing.length && token === adminToken; index += 5) {
+        await Promise.all(missing.slice(index, index + 5).map(async student => {
+          const entry = await api('adminStudent', {...fields, studentId: student.id});
+          student.items = entry.items;
+        }));
+      }
+      if (token !== adminToken) return;
+      const sheets = weeklyWorkbookSheets(weeks, groups, students);
+      const filename = (t.weeklyAchievements + ' - ' + semester.name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-');
+      download(createWeeklyXlsx(sheets), filename + '.xlsx');
+    } catch (error) {
+      if (token === adminToken) failure(error, errorBox);
+    } finally {
+      action.disabled = false;
+      action.textContent = t.exportWeekly;
+    }
+  }, 'button tonal', {'aria-live': 'polite'});
+  return el('div', {class: 'stack-sm weekly-export'}, action, errorBox);
 }
 
 function students() {
@@ -523,6 +563,30 @@ function timeline(student, item) {
     el('div', null, button(t.addEntry, () => progressForm(student, item), 'button tonal')));
 }
 
+function studentWeeks(student, semester) {
+  const weeks = semesterWeeks(semester);
+  if (!weeks.length) return null;
+  const completions = weeklyCompletions(weeks, student.items);
+  const latest = completions.findLastIndex(entries => entries.length);
+  const currentWeek = weeks.findIndex(week => student.today >= week.start && student.today <= week.end);
+  const openWeek = latest >= 0 ? latest : Math.max(currentWeek, 0);
+
+  return el('section', {class: 'panel stack weekly-progress'},
+    el('div', {class: 'section-heading'}, el('h2', null, t.weeklyAchievements), weeklyExport(semester, data.groups)),
+    el('div', null, weeks.map((week, index) => {
+      const entries = completions[index];
+      return el('details', {open: index === openWeek},
+        el('summary', null, el('span', {class: 'weekly-heading'}, week.label,
+          el('span', {class: 'weekly-dates muted small'}, date(week.start), ' – ', date(week.end)),
+          el('span', {class: 'badge badge-1'}, number(entries.length)))),
+        entries.length ? el('ul', {class: 'log-list'}, entries.map(entry => el('li', {class: 'toolbar'},
+          el('span', {class: 'row'}, el('strong', null, entry.title),
+            el('span', {class: 'badge ' + (entry.type === 'book' ? 'badge-0' : 'badge-1')},
+              entry.type === 'book' ? t.book : t.series)),
+          date(entry.date)))) : el('p', {class: 'muted small weekly-empty'}, t.noWeeklyCompletions));
+    })));
+}
+
 function studentPage(student) {
   const groupHistory = student.groups.filter(group => data.semesters.some(term => term.id === group.semesterId));
   return el('section', {class: 'stack'},
@@ -533,6 +597,7 @@ function studentPage(student) {
       groupHistory.length ? el('details', null, el('summary', null, t.groupBySemester),
         el('ul', {class: 'log-list'}, groupHistory.map(group => el('li', {class: 'row'},
           data.semesters.find(term => term.id === group.semesterId).name, badge(group.group, data.groups))))) : null),
+    studentWeeks(student, current()),
     student.items.length ? student.items.map(item => timeline(student, item)) : notice(t.noItems));
 }
 

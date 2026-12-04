@@ -186,3 +186,8 @@ dialog::backdrop { background: #1b1b1b88; }
 }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .choice-list { max-height: 45vh; overflow-y: auto; padding: 5px 4px; }
+.weekly-heading { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; max-width: calc(100% - 1.1em); vertical-align: middle; }
+.weekly-dates { font-weight: 500; white-space: nowrap; }
+.weekly-empty { padding-block: 0 12px; }
+.weekly-progress .log-list { padding-block-end: 8px; }
+.weekly-export { justify-items: start; }

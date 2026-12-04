@@ -184,6 +184,12 @@ test('family scope, idempotent writes, dated edits, archive, roster copy and rev
   assert.equal(detail()[0].page, 40);
   assert.equal(detail()[0].finished, false);
   assert.deepEqual(detail()[1].episodes, {});
+  const overview = admin('adminOverview', {semesterId: firstTerm});
+  const report = admin('adminOverview', {semesterId: firstTerm, includeProgress: true});
+  assert.deepEqual(report.map(({items, ...student}) => student), overview);
+  assert.deepEqual(report.find(row => row.id === first).items[0].log,
+    detail()[0].log.map(({date, kind, value, action}) => ({date, kind, value, action})));
+  assert.equal(post('adminOverview', {adminToken: token, semesterId: firstTerm, includeProgress: true}).error, 'unauthorized');
   const progress = {studentId: first, semesterId: firstTerm, itemId: series};
   const {id: corrected} = admin('adminProgress', {...progress, mode: 'edit', eventId: add.eventId,
     date: '2021-03-10', kind: 'episode', value: 3, operation: 'add'});

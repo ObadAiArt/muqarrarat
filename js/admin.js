@@ -3,7 +3,7 @@ import {
   api, app, badge, brand, button, check, confirm, date, deviceId, digits, el, footer, get, input,
   label, loading, message, notice, number, option, routeFocus, showDialog, store, top
 } from './ui.js';
-import {semesterWeeks, weeklyActivity, weeklyWorkbookSheets} from './weekly.js';
+import {semesterWeeks, weekForDate, weeklyActivity, weeklyWorkbookSheets} from './weekly.js';
 import {createWeeklyXlsx} from './xlsx.js';
 
 const views = ['overview', 'students', 'curriculum', 'semesters', 'settings'];
@@ -19,6 +19,7 @@ let generation = 0;
 let flash = '';
 let loginNotice = '';
 let busy = false;
+const studentDisclosures = new Map();
 
 const request = (action, fields = {}) => api(action, {adminToken: token, semesterId, ...fields});
 const current = () => data.semesters.find(term => term.id === semesterId);
@@ -36,6 +37,7 @@ function logout(note = '') {
   semesterId = '';
   generation++;
   loginNotice = note;
+  studentDisclosures.clear();
   store('admin-token', null);
   login();
 }
@@ -565,71 +567,122 @@ function progressForm(student, item, entry) {
     value: Number(digits(fields.get('value') || '0')), operation: book ? 'add' : fields.get('operation')}));
 }
 
-function datedList(student, item) {
+function studentDisclosure(key, defaultOpen, className, ...children) {
+  return el('details', {class: 'student-disclosure ' + className,
+    open: studentDisclosures.get(key) ?? defaultOpen,
+    ontoggle: event => {
+      if (event.currentTarget.isConnected) studentDisclosures.set(key, event.currentTarget.open);
+    }}, children);
+}
+
+const progressPill = (content, tone = '') => el('span', {class: 'progress-pill ' + tone}, content);
+
+function weekPill(weeks, day) {
+  const week = weekForDate(weeks, day);
+  return progressPill(week?.label || (day && weeks.length ? t.outsideSemester : t.unknownWeek), 'progress-pill-week');
+}
+
+function datedList(student, item, weeks) {
   const ordered = [...item.log].reverse().sort((a, b) => b.date.localeCompare(a.date));
-  const rows = ordered.map(entry => el('li', {class: 'toolbar'},
-    el('div', {class: 'row'}, date(entry.date), el('strong', null,
-      (entry.kind === 'episode' ? t.episode : entry.kind === 'finish' ? t.finishEntry : t.page) + ' ' + number(entry.value)),
-    el('span', {class: 'muted small'}, (entry.action === 'remove' ? t.removed + ' · ' : '') +
-      (entry.source === 'admin' ? t.bySupervisor : t.byParent))),
-    el('div', {class: 'actions'}, button(t.edit, () => progressForm(student, item, entry), 'button ghost'),
-      button(t.delete, () => quick('adminProgress', {studentId: student.id, itemId: item.id, eventId: entry.id, mode: 'delete'},
-        t.deleteEntryPrompt), 'button ghost'))));
+  const rows = ordered.map(entry => {
+    const title = entry.kind === 'finish' ? t.finishEntry :
+      (entry.kind === 'episode' ? t.episode : t.page) + ' ' + number(entry.value);
+    const remove = () => quick('adminProgress', {studentId: student.id, itemId: item.id, eventId: entry.id, mode: 'delete'},
+      t.deleteEntryPrompt);
+    return el('li', {class: 'progress-record'},
+      el('div', {class: 'stack-sm'}, el('div', {class: 'record-meta'},
+        el('strong', null, title), entry.action === 'remove' ? progressPill(t.removed, 'progress-pill-alert') : null),
+        el('div', {class: 'record-meta'}, weekPill(weeks, entry.date), entry.date ? progressPill(date(entry.date)) : null,
+          progressPill(entry.source === 'admin' ? t.bySupervisor : t.byParent))),
+      el('div', {class: 'actions'}, button(t.edit, () => progressForm(student, item, entry), 'button ghost',
+        {'aria-label': t.edit + ' ' + title}),
+      button(t.delete, remove, 'button ghost', {'aria-label': t.delete + ' ' + title})));
+  });
   return el('ul', {class: 'log-list'}, rows);
 }
 
-function timeline(student, item) {
+function episodeSummary(episodes, weeks) {
+  const byDay = new Map();
+  for (const [episode, day] of Object.entries(episodes)) {
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(episode);
+  }
+  return el('section', {class: 'episode-summary stack-sm'}, el('h3', null, t.markedEpisodes),
+    [...byDay].sort((a, b) => b[0].localeCompare(a[0])).map(([day, numbers]) =>
+      el('div', {class: 'episode-day'},
+        el('div', {class: 'record-meta'}, weekPill(weeks, day), day ? progressPill(date(day)) : null),
+        el('ul', {class: 'episode-capsules'}, numbers.map(episode => el('li', null,
+          el('span', {class: 'progress-pill progress-pill-episode', 'aria-label': t.episode + ' ' + number(episode)},
+            number(episode))))))));
+}
+
+function timeline(student, item, weeks, key, completedDate) {
   const dates = item.log.map(entry => entry.date).filter(Boolean).sort();
   const first = dates[0];
   const last = dates.at(-1);
   const duration = first && Math.round((Date.parse(last) - Date.parse(first)) / 86400000);
-  const count = Object.keys(item.episodes).length;
-  return el('article', {class: 'card stack'},
-    el('div', {class: 'section-heading'}, el('h2', null, item.title),
-      item.archived ? el('span', {class: 'badge badge-2'}, t.archived) : null,
-      !item.assigned ? el('span', {class: 'badge badge-0'}, t.unassigned) : null),
-    el('p', null, item.type === 'book'
-      ? t.progressPages(number(item.page), number(item.total)) : t.progressEpisodes(number(count), number(item.total))),
-    first ? el('div', {class: 'row muted'}, t.firstDate, date(first), t.lastDate, date(last),
-      Number.isFinite(duration) ? el('span', null, t.duration(number(duration))) : null) : notice(t.noUpdates),
-    item.type === 'series' && count ? el('div', {class: 'stack-sm'}, el('h3', null, t.markedEpisodes),
-      el('div', {class: 'row'}, Object.entries(item.episodes).map(([episode, day]) =>
-        el('span', {class: 'badge badge-1'}, number(episode), ' · ', date(day))))) : null,
-    dates.length ? datedList(student, item) : null,
-    el('div', null, button(t.addEntry, () => progressForm(student, item), 'button tonal')));
+  const book = item.type === 'book';
+  const count = book ? item.page : Object.keys(item.episodes).length;
+  const total = (book ? t.progressPages : t.progressEpisodes)(number(count), number(item.total));
+  return el('article', {class: 'card stack course-progress'},
+    el('header', {class: 'section-heading'},
+      el('div', {class: 'stack-sm'}, el('h2', null, item.title),
+        el('div', {class: 'record-meta'}, progressPill(book ? t.book : t.series),
+          progressPill(total, 'progress-pill-total'),
+          item.finished ? progressPill(t.completedItemStatus, 'progress-pill-week') : null,
+          completedDate ? weekPill(weeks, completedDate) : null,
+          item.archived ? progressPill(t.archived) : null,
+          !item.assigned ? progressPill(t.unassigned, 'progress-pill-alert') : null)),
+      button(t.addEntry, () => progressForm(student, item), 'button tonal')),
+    first ? el('div', {class: 'record-meta'},
+      progressPill([first === last ? t.onlyRecordDate : t.firstDate, date(first)]),
+      first !== last ? progressPill([t.lastDate, date(last)]) : null,
+      completedDate ? null : weekPill(weeks, last),
+      Number.isFinite(duration) && duration > 0 ? progressPill(t.duration(number(duration))) : null) : notice(t.noUpdates),
+    !book && count ? episodeSummary(item.episodes, weeks) : null,
+    item.log.length ? studentDisclosure(key + ':history', false, 'course-history',
+      el('summary', null, el('span', {class: 'record-meta'}, t.progressHistory, progressPill(number(item.log.length)))),
+      datedList(student, item, weeks)) : null);
 }
 
-function studentWeeks(student, semester) {
-  const weeks = semesterWeeks(semester);
+function studentWeeks(student, semester, weeks, activity, key) {
   if (!weeks.length) return null;
-  const activity = weeklyActivity(weeks, student.items);
   const latest = activity.findLastIndex(entries => entries.length);
-  const currentWeek = weeks.findIndex(week => student.today >= week.start && student.today <= week.end);
+  const currentWeek = weeks.indexOf(weekForDate(weeks, student.today));
   const openWeek = latest >= 0 ? latest : Math.max(currentWeek, 0);
-
-  return el('section', {class: 'panel stack weekly-progress'},
-    el('div', {class: 'section-heading'}, el('h2', null, t.weeklyAchievements), weeklyReport(semester, data.groups, student.group)),
-    el('div', null, weeks.map((week, index) => {
-      const entries = activity[index];
-      return el('details', {open: index === openWeek},
-        el('summary', null, el('span', {class: 'weekly-heading'}, week.label,
-          el('span', {class: 'weekly-dates muted small'}, date(week.start), ' – ', date(week.end)),
-          el('span', {class: 'badge badge-1'}, number(entries.length)))),
-        entries.length ? el('ul', {class: 'log-list'}, entries.map(entry => {
-          const progress = (entry.type === 'book' ? t.progressPages : t.progressEpisodes)(number(entry.amount), number(entry.total));
-          const status = entry.completedDate ? t.completedThisWeek : entry.finished ? t.completeAtWeekEnd : t.inProgress;
-          return el('li', {class: 'toolbar'},
-            el('div', {class: 'stack-sm'}, el('div', {class: 'row'}, el('strong', null, entry.title),
-              el('span', {class: 'badge ' + (entry.finished ? 'badge-1' : 'badge-0')}, status)),
-            el('p', {class: 'muted'}, progress)),
-            el('div', {class: 'stack-sm small'},
-              entry.completedDate !== entry.date ? el('div', {class: 'row'}, t.lastUpdate, date(entry.date)) : null,
-              entry.completedDate ? el('div', {class: 'row'}, t.completionDate, date(entry.completedDate)) : null));
-        })) : el('p', {class: 'muted small weekly-empty'}, t.noWeeklyActivity));
-    })));
+  const periods = weeks.map((week, index) => {
+    const entries = activity[index];
+    const records = entries.map(entry => {
+      const progress = (entry.type === 'book' ? t.progressPages : t.progressEpisodes)(number(entry.amount), number(entry.total));
+      const status = entry.completedDate ? t.completedThisWeek : entry.finished ? t.completeAtWeekEnd : t.inProgress;
+      return el('li', {class: 'progress-record'},
+        el('div', {class: 'stack-sm'}, el('strong', null, entry.title),
+          el('div', {class: 'record-meta'}, progressPill(progress, 'progress-pill-total'),
+            progressPill(status, entry.finished ? 'progress-pill-week' : 'progress-pill-alert'))),
+        el('div', {class: 'record-meta'}, weekPill(weeks, entry.date),
+          entry.completedDate !== entry.date ? progressPill([t.lastUpdate, date(entry.date)]) : null,
+          entry.completedDate ? progressPill([t.completionDate, date(entry.completedDate)]) : null));
+    });
+    return studentDisclosure(key + ':week:' + index, index === openWeek, 'weekly-period',
+      el('summary', null, el('span', {class: 'weekly-heading'}, week.label,
+        el('span', {class: 'weekly-dates muted small'}, date(week.start), ' – ', date(week.end)),
+        progressPill(number(entries.length)))),
+      records.length ? el('ul', {class: 'log-list'}, records) : el('p', {class: 'muted small weekly-empty'}, t.noWeeklyActivity));
+  });
+  return studentDisclosure(key + ':weekly', false, 'panel weekly-panel',
+    el('summary', null, el('span', {class: 'record-meta'}, el('span', {class: 'weekly-section-title'}, t.weeklyAchievements),
+      latest >= 0 ? progressPill(weeks[latest].label, 'progress-pill-week') : null)),
+    el('section', {class: 'stack weekly-progress'}, weeklyReport(semester, data.groups, student.group),
+      el('div', null, periods)));
 }
 
 function studentPage(student) {
+  const semester = current();
+  const weeks = semesterWeeks(semester);
+  const activity = weeklyActivity(weeks, student.items);
+  const completionDates = new Map(activity.flat().filter(entry => entry.completedDate)
+    .map(entry => [entry.itemId, entry.completedDate]));
+  const key = (semester?.id || '') + ':' + student.id;
   const groupHistory = student.groups.filter(group => data.semesters.some(term => term.id === group.semesterId));
   return el('section', {class: 'stack'},
     el('div', null, button(t.back, () => switchView('overview'), 'button ghost')),
@@ -639,8 +692,9 @@ function studentPage(student) {
       groupHistory.length ? el('details', null, el('summary', null, t.groupBySemester),
         el('ul', {class: 'log-list'}, groupHistory.map(group => el('li', {class: 'row'},
           data.semesters.find(term => term.id === group.semesterId).name, badge(group.group, data.groups))))) : null),
-    studentWeeks(student, current()),
-    student.items.length ? student.items.map(item => timeline(student, item)) : notice(t.noItems));
+    studentWeeks(student, semester, weeks, activity, key),
+    student.items.length ? student.items.map(item =>
+      timeline(student, item, weeks, key + ':' + item.id, completionDates.get(item.id))) : notice(t.noItems));
 }
 
 if (token) render();

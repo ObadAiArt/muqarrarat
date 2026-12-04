@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {semesterWeeks, weeklyActivity, weeklyWorkbookSheets} from '../js/weekly.js';
+import {semesterWeeks, weekForDate, weeklyActivity, weeklyWorkbookSheets} from '../js/weekly.js';
 
 const term = {start: '2024-02-26', end: '2024-03-12'};
 const weeks = semesterWeeks(term);
@@ -13,6 +13,11 @@ test('weeks use the selected first day and include a shortened last week', () =>
     {label: 'الأسبوع الثالث', start: '2024-03-11', end: '2024-03-12'}
   ]);
   assert.equal(semesterWeeks({start: '2024-02-29', end: '2024-02-29'}).length, 1);
+  assert.equal(weekForDate(weeks, '2024-03-03'), weeks[0]);
+  assert.equal(weekForDate(weeks, '2024-03-04'), weeks[1]);
+  assert.equal(weekForDate(weeks, '2024-03-12'), weeks[2]);
+  assert.equal(weekForDate(weeks, '2024-03-13'), null);
+  assert.equal(weekForDate(weeks, '2024-02-30'), null);
   assert.deepEqual(semesterWeeks({start: '2024-02-30', end: '2024-03-01'}), []);
   assert.deepEqual(semesterWeeks({start: '2024-03-01', end: '2024-02-29'}), []);
 });

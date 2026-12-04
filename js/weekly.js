@@ -26,6 +26,16 @@ export function semesterWeeks(semester) {
   });
 }
 
+function dateWeekIndex(weeks, date) {
+  if (!weeks.length || date < weeks[0].start || date > weeks.at(-1).end) return -1;
+  const day = dayNumber(date);
+  return Number.isFinite(day) ? Math.floor((day - dayNumber(weeks[0].start)) / WEEK_DAYS) : -1;
+}
+
+export function weekForDate(weeks, date) {
+  return weeks[dateWeekIndex(weeks, date)] || null;
+}
+
 function itemActivity(item) {
   const episodes = new Set();
   let complete = false;
@@ -54,19 +64,17 @@ function itemActivity(item) {
 
 export function weeklyActivity(weeks, items) {
   if (!weeks.length) return [];
-  const start = dayNumber(weeks[0].start);
-  const end = dayNumber(weeks.at(-1).end);
   const buckets = weeks.map(() => []);
   for (const item of items) {
     const {updates, completedDate} = itemActivity(item);
-    const completionWeek = Math.floor((dayNumber(completedDate) - start) / WEEK_DAYS);
+    const completionWeek = dateWeekIndex(weeks, completedDate);
     const lastByWeek = new Map();
     for (const update of updates) {
-      const day = dayNumber(update.date);
-      if (day >= start && day <= end) lastByWeek.set(Math.floor((day - start) / WEEK_DAYS), update);
+      const index = dateWeekIndex(weeks, update.date);
+      if (index >= 0) lastByWeek.set(index, update);
     }
     for (const [index, update] of lastByWeek) {
-      buckets[index].push({title: item.title, type: item.type, total: item.total, ...update,
+      buckets[index].push({itemId: item.id, title: item.title, type: item.type, total: item.total, ...update,
         completedDate: index === completionWeek ? completedDate : ''});
     }
   }

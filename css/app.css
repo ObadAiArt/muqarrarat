@@ -186,8 +186,46 @@ dialog::backdrop { background: #1b1b1b88; }
 }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .choice-list { max-height: 45vh; overflow-y: auto; padding: 5px 4px; }
-.weekly-heading { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; max-width: calc(100% - 1.1em); vertical-align: middle; }
+.student-disclosure > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none;
+}
+.student-disclosure > summary::-webkit-details-marker { display: none; }
+.student-disclosure > summary::after {
+  content: ""; flex: 0 0 .58em; height: .58em; margin-inline-end: 4px;
+  border: solid var(--teal-text); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.student-disclosure[open] > summary::after { transform: rotate(225deg); }
+.weekly-panel > summary { padding-block: 0; }
+.weekly-panel[open] > summary { margin-block-end: 16px; }
+.weekly-section-title { font-size: 1.4rem; }
+.weekly-heading, .record-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0;
+}
 .weekly-dates { font-weight: 500; white-space: nowrap; }
 .weekly-empty { padding-block: 0 12px; }
 .weekly-progress .log-list { padding-block-end: 8px; }
 .weekly-export { justify-items: start; }
+.progress-pill {
+  display: inline-flex; align-items: baseline; gap: 6px; min-height: 28px; max-width: 100%;
+  padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px;
+  background: #f5f1e7; color: var(--ink); font-size: .875rem; font-weight: 600; line-height: 1.45;
+}
+.progress-pill-week { background: var(--teal-soft); border-color: #9dcac5; color: #164b51; }
+.progress-pill-total { background: #f9e9b5; border-color: #ddc576; }
+.progress-pill-alert { background: var(--pink); border-color: #d7a991; }
+.record-meta strong { overflow-wrap: anywhere; }
+.course-progress h2 { overflow-wrap: anywhere; }
+.progress-record { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px 16px; }
+.progress-record .actions { gap: 4px; }
+.progress-record .button { border-radius: 999px; }
+.progress-record .button:hover { background: var(--teal-soft); }
+.episode-summary { padding-block-start: 4px; }
+.episode-day {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  padding: 10px; border: 1px solid var(--line); border-radius: 10px;
+}
+.episode-capsules { display: flex; flex-wrap: wrap; gap: 5px; list-style: none; padding: 0; margin: 0; }
+.progress-pill-episode {
+  min-width: 34px; min-height: 30px; justify-content: center;
+  background: var(--teal-soft); border-color: #9dcac5; font-variant-numeric: tabular-nums;
+}

@@ -191,6 +191,23 @@ function displayItems(child) {
   });
 }
 
+function termProgress(items) {
+  const total = items.length;
+  if (!total) return null;
+  const finished = items.filter(item => item.finished).length;
+  const percent = Math.floor(finished * 100 / total);
+  const summary = t.termCompleted(number(finished), number(total));
+  const encouragement = finished === total ? t.termProgressDone :
+    finished ? t.termProgressOngoing : t.termProgressStart;
+  return el('section', {class: 'card term-progress' + (finished === total ? ' term-progress-complete' : '')},
+    el('div', {class: 'term-progress-ring', style: '--completion: ' + percent + '%', role: 'progressbar',
+      'aria-label': t.termProgress, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': percent,
+      'aria-valuetext': summary},
+      el('bdi', {dir: 'ltr', 'aria-hidden': 'true'}, number(percent) + '٪')),
+    el('div', {class: 'stack-sm'}, el('h2', null, t.termProgress), el('strong', null, summary),
+      el('p', {class: 'muted'}, encouragement)));
+}
+
 function apply(item, entry, day, id) {
   if (entry.kind === 'episode') {
     if (entry.operation === 'remove') delete item.episodes[entry.value];
@@ -230,7 +247,8 @@ function itemCard(child, item, readOnly = false) {
   const animate = !readOnly && newest?.id === lastApplied;
   const content = [
     el('div', {class: 'section-heading'}, el('h3', null, item.title),
-      el('span', {class: 'badge ' + (book ? 'badge-0' : 'badge-1')}, book ? t.book : t.series)),
+      el('div', {class: 'row'}, el('span', {class: 'badge ' + (book ? 'badge-0' : 'badge-1')}, book ? t.book : t.series),
+        item.personal ? el('span', {class: 'badge badge-2'}, t.personalItem) : null)),
     el('div', {class: 'stack-sm'}, el('strong', null, progress),
       el('progress', {value: count, max: item.total, 'aria-label': progress})),
     item.finished ? el('strong', {class: 'muted'}, t.finished) : null,
@@ -353,8 +371,8 @@ function render(focus = false) {
       el('section', {class: 'panel child-heading stack-sm'},
         el('div', {class: 'row'}, el('h1', null, child.name.split(/\s+/)[0]), badge(child.group, groupColors)),
         el('p', null, snapshot.semester?.name || t.noSemester)),
-      notices, !child.group ? notice(t.noGroup) : null,
-      child.group && !items.length ? notice(t.noItems) : null,
+      notices, termProgress(items),
+      !items.length ? notice(child.group ? t.noItems : t.noGroup) : null,
       items.length ? el('section', {class: 'grid'}, items.map(item => itemCard(child, item))) : null,
       previousTerms(child)));
   }

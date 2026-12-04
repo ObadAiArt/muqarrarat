@@ -387,7 +387,13 @@ function students() {
     label(t.search, input({type: 'search', value: query, oninput: event => { query = event.target.value; paint(); }})), list);
 }
 
-function editItem(item) {
+function editItem(item, student) {
+  const ownerId = student?.id || item?.studentId;
+  const owner = student || (ownerId && data.students.find(entry => entry.id === ownerId));
+  if (ownerId && data.personalItemsSupported !== true) {
+    showDialog(t.addPersonalItem, notice(t.personalItemUpdate));
+    return;
+  }
   const type = el('select', {name: 'type'}, option('book', t.book, item?.type !== 'series'),
     option('series', t.series, item?.type === 'series'));
   const total = input({type: 'number', name: 'total', min: 1, step: 1, required: true, value: item?.total});
@@ -400,13 +406,14 @@ function editItem(item) {
   type.addEventListener('change', adjust);
   adjust();
   const groups = [...new Set([...data.groups, ...(item?.groups || [])])];
-  openForm(item ? t.edit : t.addItem, [
+  openForm(item ? t.edit : ownerId ? t.addPersonalItem : t.addItem, [
+    ownerId ? notice(owner ? t.personalItemFor(owner.name) : t.personalItem) : null,
     label(t.itemTitle, input({name: 'title', maxlength: 180, required: true, value: item?.title})),
     label(t.itemType, type), totalLabel,
-    el('fieldset', null, el('legend', null, t.targetGroups),
-      groups.map(group => check(group, {name: 'groups', value: group, checked: item?.groups.includes(group)})))
-  ], async fields => update('saveItem', {id: item?.id, type: fields.get('type'), title: fields.get('title'),
-    total: Number(fields.get('total')), groups: fields.getAll('groups')}));
+    ownerId ? null : el('fieldset', null, el('legend', null, t.targetGroups),
+      groups.map(group => check(group, {name: 'groups', value: group, checked: item?.groups?.includes(group)})))
+  ], async fields => update('saveItem', {id: item?.id, studentId: ownerId, type: fields.get('type'), title: fields.get('title'),
+    total: Number(fields.get('total')), groups: ownerId ? [] : fields.getAll('groups')}));
 }
 
 function copyItems() {
@@ -426,6 +433,7 @@ function reorder(index, offset) {
 
 function curriculum() {
   if (!current()) return el('section', {class: 'stack'}, heading(t.curriculum), notice(t.termRequired));
+  const studentNames = new Map(data.students.map(student => [student.id, student.name]));
   return el('section', {class: 'stack'}, heading(t.curriculum,
     button(t.addItem, () => editItem(), 'button primary'), button(t.copyItems, copyItems)),
   data.items.length ? el('div', {class: 'grid'}, data.items.map((item, index) => el('article', {class: 'card stack'},
@@ -433,7 +441,10 @@ function curriculum() {
       item.archived ? el('span', {class: 'badge badge-2'}, t.archived) : null),
     el('p', {class: 'muted'}, (item.type === 'book' ? t.book : t.series) + ' · ' + number(item.total) + ' ' +
       (item.type === 'book' ? t.page : t.episode)),
-    el('div', {class: 'row'}, item.groups.map(group => badge(group, data.groups))),
+    el('div', {class: 'row'}, item.studentId
+      ? progressPill(studentNames.has(item.studentId) ? t.personalItemFor(studentNames.get(item.studentId)) : t.personalItem,
+        'progress-pill-week')
+      : item.groups.map(group => badge(group, data.groups))),
     el('div', {class: 'actions'}, button(t.edit, () => editItem(item)),
       button(t.orderEarlier, () => reorder(index, -1), 'button ghost', {disabled: index === 0}),
       button(t.orderLater, () => reorder(index, 1), 'button ghost', {disabled: index === data.items.length - 1}),
@@ -629,11 +640,13 @@ function timeline(student, item, weeks, key, completedDate) {
       el('div', {class: 'stack-sm'}, el('h2', null, item.title),
         el('div', {class: 'record-meta'}, progressPill(book ? t.book : t.series),
           progressPill(total, 'progress-pill-total'),
+          item.personal ? progressPill(t.personalItem, 'progress-pill-week') : null,
           item.finished ? progressPill(t.completedItemStatus, 'progress-pill-week') : null,
           completedDate ? weekPill(weeks, completedDate) : null,
           item.archived ? progressPill(t.archived) : null,
           !item.assigned ? progressPill(t.unassigned, 'progress-pill-alert') : null)),
-      button(t.addEntry, () => progressForm(student, item), 'button tonal')),
+      el('div', {class: 'actions'}, button(t.addEntry, () => progressForm(student, item), 'button tonal'),
+        item.personal ? button(t.edit, () => editItem(item, student), 'button ghost') : null)),
     first ? el('div', {class: 'record-meta'},
       progressPill([first === last ? t.onlyRecordDate : t.firstDate, date(first)]),
       first !== last ? progressPill([t.lastDate, date(last)]) : null,
@@ -686,7 +699,8 @@ function studentPage(student) {
   const groupHistory = student.groups.filter(group => data.semesters.some(term => term.id === group.semesterId));
   return el('section', {class: 'stack'},
     el('div', null, button(t.back, () => switchView('overview'), 'button ghost')),
-    el('header', {class: 'panel child-heading stack'}, heading(student.name),
+    el('header', {class: 'panel child-heading stack'}, heading(student.name,
+      semester ? button(t.addPersonalItem, () => editItem(null, student), 'button primary') : null),
       el('div', {class: 'row'}, badge(student.group, data.groups), t.family, el('bdi', null, student.familyId)),
       el('p', null, student.days == null ? t.never : student.days === 0 ? t.activityToday : t.activityDays(number(student.days))),
       groupHistory.length ? el('details', null, el('summary', null, t.groupBySemester),

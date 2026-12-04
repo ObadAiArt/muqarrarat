@@ -124,6 +124,21 @@ fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius
 .narrow { max-width: 630px; margin-inline: auto; }
 .child-heading { background: #cbe8e3; }
 .child-heading h1, .child-card h2, .item h3 { overflow-wrap: anywhere; }
+.term-progress {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+  gap: clamp(12px, 3vw, 26px); background: #f0faf5;
+}
+.term-progress-complete { background: #f9e9b5; }
+.term-progress-ring {
+  display: grid; place-items: center; inline-size: clamp(76px, 17vw, 122px); aspect-ratio: 1;
+  border: 2px solid var(--ink); border-radius: 50%;
+  background: conic-gradient(var(--teal-text) var(--completion), var(--teal-soft) 0);
+}
+.term-progress-ring bdi {
+  display: grid; place-items: center; inline-size: 76%; aspect-ratio: 1;
+  border: 1px solid var(--ink); border-radius: 50%; background: var(--card);
+  font-size: clamp(1.05rem, 3.5vw, 1.65rem); font-weight: 700;
+}
 .child-card { width: 100%; min-height: 84px; text-align: start; justify-content: space-between; }
 .item { align-content: start; }
 .item.finished { border-color: var(--teal-text); background: #f7fbef; }

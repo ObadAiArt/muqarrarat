@@ -4,6 +4,7 @@ const HEADERS = {
   Semesters: ['SemesterId', 'Name', 'StartDate', 'EndDate', 'IsCurrent'],
   StudentSemesters: ['StudentId', 'SemesterId', 'Group'],
   Items: ['ItemId', 'SemesterId', 'Groups', 'Type', 'Title', 'Total', 'Order', 'Archived'],
+  PersonalItems: ['ItemId', 'SemesterId', 'StudentId', 'Type', 'Title', 'Total', 'Order', 'Archived'],
   Progress: ['Timestamp', 'Date', 'StudentId', 'SemesterId', 'ItemId', 'Kind', 'Value', 'Action', 'Source', 'EventId', 'RequestId', 'VoidsEventId'],
   Audit: ['Timestamp', 'Actor', 'Action', 'Details']
 };
@@ -156,6 +157,7 @@ function database_(book) {
     rows(name) {
       if (!tables[name]) {
         const sheet = book.getSheetByName(name);
+        if (!sheet && name === 'PersonalItems') return [];
         check_(sheet, 'setup_required');
         const columns = HEADERS[name];
         const last = sheet.getLastRow();
@@ -394,14 +396,32 @@ function roster_(db, semesterId) {
 
 function itemData_(row) {
   return {id: row.ItemId, semesterId: row.SemesterId, groups: list_(row.Groups), type: row.Type,
-    title: row.Title, total: Number(row.Total), order: Number(row.Order) || 0, archived: bool_(row.Archived)};
+    title: row.Title, total: Number(row.Total), order: Number(row.Order) || 0, archived: bool_(row.Archived),
+    studentId: row.StudentId || ''};
+}
+
+function itemRecords_(db, semesterId) {
+  const records = new Map();
+  for (const table of ['Items', 'PersonalItems']) {
+    for (const row of db.rows(table)) {
+      if (!row.ItemId || row.SemesterId !== semesterId) continue;
+      // An ambiguous ID or an ownerless personal row must never be given to a parent.
+      records.set(row.ItemId, records.has(row.ItemId) || (table === 'PersonalItems' && !row.StudentId)
+        ? null : {table, row});
+    }
+  }
+  return records;
 }
 
 function items_(db, semesterId) {
-  return db.rows('Items').filter(row => row.ItemId && row.SemesterId === semesterId)
-    .map(itemData_).filter(item => ['book', 'series'].includes(item.type) && Number.isSafeInteger(item.total) &&
+  return [...itemRecords_(db, semesterId).values()].filter(Boolean)
+    .map(({row}) => itemData_(row)).filter(item => ['book', 'series'].includes(item.type) && Number.isSafeInteger(item.total) &&
       item.total > 0 && item.total <= (item.type === 'book' ? 100000 : 1000))
     .sort((a, b) => a.order - b.order);
+}
+
+function assignedItem_(item, studentId, group) {
+  return item.studentId ? item.studentId === studentId : item.groups.includes(group);
 }
 
 function events_(db, semesterId, studentIds) {
@@ -461,21 +481,24 @@ function state_(item, events, trackActivity = false) {
   return state;
 }
 
-function childItems_(items, group, events, admin) {
+function childItems_(items, studentId, group, events, admin) {
   const byItem = new Map();
   events.forEach(event => {
     if (!byItem.has(event.itemId)) byItem.set(event.itemId, []);
     byItem.get(event.itemId).push(event);
   });
   return items.filter(item => {
-    const assigned = item.groups.includes(group);
+    const assigned = assignedItem_(item, studentId, group);
+    if (item.studentId && !assigned) return false;
     return admin ? assigned || byItem.has(item.id) : assigned && !item.archived;
   }).map(item => {
     const log = (byItem.get(item.id) || []).map(({row, studentId, itemId, ...entry}) => entry);
     const data = {id: item.id, title: item.title, type: item.type, total: item.total, log, ...state_(item, log)};
+    if (item.studentId) data.personal = true;
     if (admin) {
       data.archived = item.archived;
-      data.assigned = item.groups.includes(group);
+      data.assigned = assignedItem_(item, studentId, group);
+      data.studentId = item.studentId;
     }
     return data;
   });
@@ -510,10 +533,11 @@ function home_(db, students) {
     children: students.map(student => {
       const group = roster.find(row => row.StudentId === student.StudentId)?.Group || '';
       const history = past.filter(s =>
-        db.rows('StudentSemesters').some(row => row.StudentId === student.StudentId && row.SemesterId === s.id))
+        db.rows('StudentSemesters').some(row => row.StudentId === student.StudentId && row.SemesterId === s.id) ||
+        db.rows('PersonalItems').some(row => row.StudentId === student.StudentId && row.SemesterId === s.id && row.ItemId))
         .map(s => ({id: s.id, name: s.name}));
       return {id: student.StudentId, name: student.FullName, group,
-        items: childItems_(items, group, events.filter(event => event.studentId === student.StudentId), false), history};
+        items: childItems_(items, student.StudentId, group, events.filter(event => event.studentId === student.StudentId), false), history};
     })
   };
 }
@@ -524,10 +548,11 @@ function history_(db, students, req) {
   const semesterId = id_(req.semesterId);
   const semester = pastTerms_(db, semesters_(db), isoDay_(new Date(), db.zone)).find(s => s.id === semesterId);
   check_(semester, 'unavailable');
-  const group = roster_(db, semester.id).find(row => row.StudentId === student.StudentId)?.Group;
-  check_(group, 'unavailable');
+  const group = roster_(db, semester.id).find(row => row.StudentId === student.StudentId)?.Group || '';
+  const items = items_(db, semester.id);
+  check_(group || items.some(item => item.studentId === student.StudentId), 'unavailable');
   const events = events_(db, semester.id, new Set([student.StudentId]));
-  return {items: childItems_(items_(db, semester.id), group, events, false)};
+  return {items: childItems_(items, student.StudentId, group, events, false)};
 }
 
 function progressValues_(item, req, parent) {
@@ -548,13 +573,14 @@ function logProgress_(db, students, req) {
   const itemId = id_(req.itemId);
   const requestId = id_(req.requestId);
   const semesterId = id_(req.semesterId);
+  const item = items_(db, semesterId).find(entry => entry.id === itemId);
+  check_(!item?.studentId || item.studentId === studentId, 'unavailable');
   const existing = db.rows('Progress').find(row => row.StudentId === studentId && row.ItemId === itemId &&
     row.SemesterId === semesterId && row.Source === 'parent' && row.RequestId === requestId);
   if (existing) return {date: sheetDay_(db, existing.Date), eventId: existing.EventId, kind: existing.Kind, value: Number(existing.Value)};
   check_(current_(db)?.id === semesterId, 'semester_changed');
   const group = roster_(db, semesterId).find(row => row.StudentId === studentId)?.Group;
-  const item = items_(db, semesterId).find(entry => entry.id === itemId && !entry.archived && entry.groups.includes(group));
-  check_(item, 'unavailable');
+  check_(item && !item.archived && assignedItem_(item, studentId, group), 'unavailable');
   const {kind, action, value} = progressValues_(item, req, true);
   const now = new Date();
   const date = isoDay_(now, db.zone);
@@ -575,6 +601,9 @@ function overview_(db, semester, includeProgress) {
   const today = isoDay_(new Date(), db.zone);
   const roster = new Map(roster_(db, semester.id).map(row => [row.StudentId, row.Group]));
   const items = items_(db, semester.id);
+  items.forEach(item => {
+    if (item.studentId && !roster.has(item.studentId)) roster.set(item.studentId, '');
+  });
   const events = events_(db, semester.id, new Set(roster.keys()));
   const byStudent = new Map();
   events.forEach(event => {
@@ -584,7 +613,7 @@ function overview_(db, semester, includeProgress) {
   return db.rows('Students').filter(row => roster.has(row.StudentId)).map(row => {
     const group = roster.get(row.StudentId);
     const log = byStudent.get(row.StudentId) || [];
-    const records = childItems_(items, group, log, includeProgress);
+    const records = childItems_(items, row.StudentId, group, log, includeProgress);
     const assigned = includeProgress ? records.filter(item => item.assigned && !item.archived) : records;
     const lastDate = log.reduce((max, event) => event.date > max ? event.date : max, '');
     const student = {id: row.StudentId, name: row.FullName, group, active: bool_(row.Active),
@@ -731,13 +760,13 @@ function adminStudent_(db, semester, studentId) {
     groups: db.rows('StudentSemesters').filter(row => row.StudentId === studentId)
       .map(row => ({semesterId: row.SemesterId, group: row.Group})),
     days: lastDate ? Math.max(0, Math.round((Date.parse(today) - Date.parse(lastDate)) / DAY_MS)) : null,
-    items: semester ? childItems_(items_(db, semester.id), group, events, true) : []};
+    items: semester ? childItems_(items_(db, semester.id), studentId, group, events, true) : []};
 }
 
 function adminData_(db, semester) {
   const currentId = current_(db)?.id || '';
   const roster = semester ? new Map(roster_(db, semester.id).map(row => [row.StudentId, row.Group])) : new Map();
-  return {groups: db.groups, zone: db.zone, today: isoDay_(new Date(), db.zone), currentId,
+  return {groups: db.groups, zone: db.zone, today: isoDay_(new Date(), db.zone), currentId, personalItemsSupported: true,
     semesters: semesters_(db).map(s => ({...s, current: s.id === currentId})),
     items: semester ? items_(db, semester.id) : [],
     students: db.rows('Students').filter(row => row.StudentId).map(row => ({
@@ -805,7 +834,8 @@ function deleteStudent_(db, req) {
   const student = db.rows('Students').find(row => row.StudentId === id_(req.id));
   check_(student, 'unavailable');
   check_(!db.rows('Progress').some(row => row.StudentId === student.StudentId) &&
-    !db.rows('StudentSemesters').some(row => row.StudentId === student.StudentId), 'has_history');
+    !db.rows('StudentSemesters').some(row => row.StudentId === student.StudentId) &&
+    !db.rows('PersonalItems').some(row => row.StudentId === student.StudentId && row.ItemId), 'has_history');
   // Advance siblings first so removing the row cannot roll the family version back.
   setFamilyVersion_(db, student.FamilyId, familyVersion_(db, student.FamilyId) + 1, [student.StudentId]);
   db.book.getSheetByName('Students').deleteRow(student._row);
@@ -839,21 +869,33 @@ function groupSiblings_(db, req) {
 function saveItem_(db, semester, req) {
   check_(semester, 'unavailable');
   const items = items_(db, semester.id);
-  const existing = req.id ? db.rows('Items').find(row => row.ItemId === id_(req.id) && row.SemesterId === semester.id) : null;
-  check_(!req.id || existing, 'unavailable');
+  const record = req.id ? itemRecords_(db, semester.id).get(id_(req.id)) : null;
+  check_(!req.id || record, 'unavailable');
+  const existing = record?.row;
+  const requestedStudent = req.studentId ? id_(req.studentId) : '';
+  check_(!existing || !requestedStudent || requestedStudent === existing.StudentId, 'unavailable');
+  const studentId = existing ? existing.StudentId || '' : requestedStudent;
   const title = string_(req.title, 180);
   check_(['book', 'series'].includes(req.type));
-  const groups = groupList_(req.groups);
+  const groups = studentId ? [] : groupList_(req.groups);
   check_(groups.every(group => db.groups.includes(group) || (existing && list_(existing.Groups).includes(group))), 'invalid_group');
+  if (studentId && !existing) check_(db.rows('Students').some(row => row.StudentId === studentId), 'unavailable');
   const total = int_(req.total, 1, req.type === 'book' ? 100000 : 1000);
   const order = existing ? Number(existing.Order) || 0 : Math.max(0, ...items.map(item => item.order)) + 1;
   if (existing && req.type !== existing.Type) {
     check_(!db.rows('Progress').some(row => row.ItemId === existing.ItemId), 'has_history');
   }
   const id = existing?.ItemId || uid_();
-  write_(db, 'Items', [id, semester.id, JSON.stringify(groups), req.type, title, total, order,
+  const table = studentId ? 'PersonalItems' : 'Items';
+  if (studentId && !db.book.getSheetByName(table)) {
+    const sheet = db.book.insertSheet(table);
+    const header = HEADERS[table];
+    sheet.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  write_(db, table, [id, semester.id, studentId || JSON.stringify(groups), req.type, title, total, order,
     typeof req.archived === 'boolean' ? req.archived : bool_(existing?.Archived)], existing?._row);
-  audit_(db, 'saveItem', {id, semesterId: semester.id});
+  audit_(db, 'saveItem', {id, semesterId: semester.id, studentId});
   return {id};
 }
 
@@ -863,11 +905,10 @@ function reorderItems_(db, semester, req) {
   const ids = req.ids.map(id_);
   check_(ids.length === items.length && new Set(ids).size === ids.length &&
     ids.every(id => items.some(item => item.id === id)), 'unavailable');
-  const sheet = db.book.getSheetByName('Items');
-  const rows = db.rows('Items');
+  const records = itemRecords_(db, semester.id);
   ids.forEach((id, i) => {
-    const row = rows.find(entry => entry.ItemId === id && entry.SemesterId === semester.id);
-    if (Number(row.Order) !== i + 1) sheet.getRange(row._row, 7).setValue(i + 1);
+    const {row, table} = records.get(id);
+    if (Number(row.Order) !== i + 1) db.book.getSheetByName(table).getRange(row._row, 7).setValue(i + 1);
   });
   audit_(db, 'reorderItems', {semesterId: semester.id, ids});
   return {};
@@ -877,7 +918,7 @@ function copyItems_(db, source, target) {
   check_(source !== target && semesters_(db).some(semester => semester.id === source), 'unavailable');
   const existing = items_(db, target);
   const order = Math.max(0, ...existing.map(item => item.order));
-  const rows = items_(db, source).filter(item => !item.archived);
+  const rows = items_(db, source).filter(item => !item.archived && !item.studentId);
   appendRows_(db, 'Items', rows.map((item, i) => [uid_(), target, JSON.stringify(item.groups),
     item.type, item.title, item.total, order + i + 1, false]));
   return rows.length;
@@ -946,14 +987,14 @@ function adminProgress_(db, req) {
   const itemId = id_(req.itemId);
   check_(semester && db.rows('Students').some(row => row.StudentId === studentId), 'unavailable');
   const item = items_(db, semester.id).find(entry => entry.id === itemId);
-  check_(item, 'unavailable');
+  check_(item && (!item.studentId || item.studentId === studentId), 'unavailable');
   const mode = req.mode;
   check_(['add', 'edit', 'delete'].includes(mode));
   const log = events_(db, semester.id, new Set([studentId])).filter(entry => entry.itemId === itemId);
   const before = mode !== 'add' && log.find(entry => entry.id === id_(req.eventId));
   check_(mode === 'add' || before, 'unavailable');
   const group = roster_(db, semester.id).find(row => row.StudentId === studentId)?.Group;
-  check_(before || item.groups.includes(group) || log.length, 'unavailable');
+  check_(before || assignedItem_(item, studentId, group) || log.length, 'unavailable');
   const now = new Date();
   const date = mode === 'delete' ? isoDay_(now, db.zone) : dateInput_(req.date);
   const {kind, value, action} = mode === 'delete' ? {kind: 'void', value: '', action: 'remove'} : progressValues_(item, req, false);
@@ -1007,20 +1048,20 @@ function dispatch_(db, action, req) {
     case 'deleteItem': {
       const semester = semester_(db, req);
       const id = id_(req.id);
-      const item = db.rows('Items').find(row => row.ItemId === id && row.SemesterId === semester?.id);
-      check_(item, 'unavailable');
+      const record = semester && itemRecords_(db, semester.id).get(id);
+      check_(record, 'unavailable');
       check_(!db.rows('Progress').some(row => row.ItemId === id && row.SemesterId === semester.id), 'item_has_progress');
-      db.book.getSheetByName('Items').deleteRow(item._row);
-      audit_(db, action, {id, semesterId: semester.id, title: item.Title});
+      db.book.getSheetByName(record.table).deleteRow(record.row._row);
+      audit_(db, action, {id, semesterId: semester.id, title: record.row.Title});
       return {};
     }
     case 'reorderItems': return reorderItems_(db, semester_(db, req), req);
     case 'archiveItem': {
       const semester = semester_(db, req);
-      const item = db.rows('Items').find(row => row.ItemId === id_(req.id) && row.SemesterId === semester?.id);
-      check_(item && typeof req.archived === 'boolean', 'unavailable');
-      db.book.getSheetByName('Items').getRange(item._row, 8).setValue(req.archived);
-      audit_(db, action, {id: item.ItemId, archived: req.archived});
+      const record = semester && itemRecords_(db, semester.id).get(id_(req.id));
+      check_(record && typeof req.archived === 'boolean', 'unavailable');
+      db.book.getSheetByName(record.table).getRange(record.row._row, 8).setValue(req.archived);
+      audit_(db, action, {id: record.row.ItemId, archived: req.archived});
       return {};
     }
     case 'copyItems': {

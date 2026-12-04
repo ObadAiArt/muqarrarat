@@ -94,6 +94,7 @@ function sheetMock(name, id) {
 
 function workbookMock(id) {
   const tabs = [];
+  let nextId = 0;
   return {
     getId: () => id,
     getUrl: () => 'https://docs.google.com/spreadsheets/d/' + id + '/edit',
@@ -101,9 +102,12 @@ function workbookMock(id) {
     getSpreadsheetTimeZone: () => 'Asia/Riyadh',
     getSheetByName: name => tabs.find(tab => tab.getName() === name),
     insertSheet(name) {
-      const tab = sheetMock(name, tabs.length);
+      const tab = sheetMock(name, nextId++);
       tabs.push(tab);
       return tab;
+    },
+    deleteSheet(tab) {
+      tabs.splice(tabs.indexOf(tab), 1);
     }
   };
 }
@@ -162,12 +166,12 @@ function fixture() {
   };
   const {token: adminToken} = ok('adminLogin', {password, deviceId: 'desk'});
   const admin = (action, fields) => ok(action, {adminToken, ...fields});
-  return {context, sheets, reports, cache, password, post, ok, admin, adminToken};
+  return {context, sheet, sheets, reports, cache, password, post, ok, admin, adminToken};
 }
 
 test('setup is empty, idempotent and contains a password hash and distinct token secrets', () => {
   const {context, sheets, password, post, admin} = fixture();
-  for (const name of ['Students', 'Semesters', 'StudentSemesters', 'Items', 'Progress', 'Audit']) {
+  for (const name of ['Students', 'Semesters', 'StudentSemesters', 'Items', 'PersonalItems', 'Progress', 'Audit']) {
     assert.equal(sheets.get(name).getLastRow(), 1);
   }
   assert.ok(!JSON.stringify(sheets.get('Settings').rows).includes(password));
@@ -312,4 +316,67 @@ test('opens a private per-semester workbook, refreshes its tabs and rejects pare
   admin('deleteItem', {semesterId, id:empty});
   assert.deepEqual(admin('adminData', {semesterId}).items.map(row => row.id), [itemId]);
   assert.equal(sheets.get('Audit').rows.at(-1)[2], 'deleteItem');
+});
+
+test('personal books and series stay scoped to the assigned student and semester', () => {
+  const {sheet, sheets, admin, adminToken, post, ok} = fixture();
+  // Existing workbooks have no PersonalItems tab until the first private assignment.
+  sheet.deleteSheet(sheets.get('PersonalItems'));
+  const {id: firstTerm} = admin('startSemester', {
+    name: 'الفصل التجريبي الأول', start: '2021-01-01', end: '2021-06-30', roster: []
+  });
+  const addStudent = (name, familyId, group) => admin('saveStudent',
+    {name, familyId, active: true, semesterId: firstTerm, group}).id;
+  const child = addStudent('طالب تجريبي أول', 'familyA', 'أشبال');
+  const sibling = addStudent('طالب تجريبي ثان', 'familyA', 'أشبال');
+  const outsider = addStudent('طالب تجريبي ثالث', 'familyB', 'أشبال');
+  const ungrouped = addStudent('طالب تجريبي رابع', 'familyB', '');
+  const {id: common} = admin('saveItem', {semesterId: firstTerm, type: 'book', title: 'المقرر المشترك',
+    total: 40, groups: ['أشبال']});
+  const {id: book} = admin('saveItem', {semesterId: firstTerm, studentId: child, type: 'book',
+    title: 'الكتاب الخاص', total: 20});
+  const {id: series} = admin('saveItem', {semesterId: firstTerm, studentId: ungrouped, type: 'series',
+    title: 'السلسلة الخاصة', total: 1});
+  assert.equal(sheets.get('PersonalItems').getLastRow(), 3);
+  assert.equal(admin('adminData', {semesterId: firstTerm}).items.find(item => item.id === book).studentId, child);
+  assert.equal(post('saveItem', {adminToken, semesterId: firstTerm, id: book, studentId: sibling, type: 'book',
+    title: 'تغيير المالك', total: 20}).error, 'unavailable');
+
+  const {token} = ok('register', {name: 'طالب تجريبي أول', deviceId: 'parent-a'});
+  const {token: otherToken} = ok('register', {name: 'طالب تجريبي ثالث', deviceId: 'parent-b'});
+  const items = (familyToken, id) => ok('home', {token: familyToken}).children.find(entry => entry.id === id).items;
+  assert.deepEqual(items(token, child).map(item => item.id), [common, book]);
+  assert.deepEqual(items(token, sibling).map(item => item.id), [common]);
+  assert.deepEqual(items(otherToken, outsider).map(item => item.id), [common]);
+  assert.deepEqual(items(otherToken, ungrouped).map(item => item.id), [series]);
+  const personal = items(token, child)[1];
+  assert.equal(personal.personal, true);
+  assert.equal(Object.hasOwn(personal, 'studentId'), false);
+
+  const finish = {semesterId: firstTerm, itemId: book, requestId: 'private-book', kind: 'finish', operation: 'add'};
+  assert.equal(post('logProgress', {...finish, token, studentId: sibling}).error, 'unavailable');
+  assert.equal(post('logProgress', {...finish, token: otherToken, studentId: outsider}).error, 'unavailable');
+  assert.equal(post('adminProgress', {adminToken, ...finish, studentId: sibling, mode: 'add', date: '2021-03-04'}).error, 'unavailable');
+  ok('logProgress', {...finish, token, studentId: child});
+  ok('logProgress', {token: otherToken, semesterId: firstTerm, itemId: series, studentId: ungrouped,
+    requestId: 'private-episode', kind: 'episode', value: 1, operation: 'add'});
+  const overview = admin('adminOverview', {semesterId: firstTerm});
+  assert.equal(overview.find(row => row.id === child).finished, 1);
+  assert.equal(overview.find(row => row.id === sibling).total, 1);
+  assert.equal(overview.find(row => row.id === ungrouped).finished, 1);
+
+  admin('reorderItems', {semesterId: firstTerm, ids: [series, book, common]});
+  assert.deepEqual(items(token, child).map(item => item.id), [book, common]);
+  admin('archiveItem', {id: book, semesterId: firstTerm, archived: true});
+  assert.deepEqual(items(token, child).map(item => item.id), [common]);
+  admin('archiveItem', {id: book, semesterId: firstTerm, archived: false});
+
+  const {id: second} = admin('startSemester', {name: 'الفصل التجريبي الثاني', start: '2021-07-01',
+    end: '2021-12-30', sourceId: firstTerm, copyItems: true, makeCurrent: true,
+    roster: [{studentId: child, group: 'أشبال'}]});
+  assert.equal(admin('adminData', {semesterId: second}).items.length, 1);
+  assert.deepEqual(ok('history', {token, studentId: child, semesterId: firstTerm}).items.map(item => item.id), [book, common]);
+  assert.deepEqual(ok('history', {token: otherToken, studentId: ungrouped, semesterId: firstTerm}).items
+    .map(item => item.id), [series]);
+  assert.equal(post('history', {token, studentId: ungrouped, semesterId: firstTerm}).error, 'forbidden');
 });

@@ -9,6 +9,7 @@ const HEADERS = {
 };
 const DEFAULT_GROUPS = ['أشبال', 'فتيان 1', 'فتيان 2'];
 const DAY_MS = 86400000;
+const WEEKLY_REPORT_COLUMNS = ['اسم الطالب', 'الأسبوع', 'بداية الأسبوع', 'نهاية الأسبوع', 'المقرر المُتمّ', 'تاريخ الإتمام'];
 
 function setup() {
   const initialPassword = ''; // Enter a unique password here, run setup, then clear this line.
@@ -422,22 +423,34 @@ function events_(db, semesterId, studentIds) {
     .sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0) || a.row - b.row);
 }
 
-function state_(item, events) {
+function state_(item, events, trackCompletion = false) {
   let page = 0;
   let finished = false;
+  let completedDate = '';
+  let episodeCount = 0;
   const episodes = {};
   for (const event of events) {
+    const wasFinished = finished;
     if (item.type === 'book' && event.action === 'add' && (event.kind === 'page' || event.kind === 'finish')) {
       page = event.kind === 'finish' ? item.total : Math.max(0, Math.min(event.value, item.total));
       finished = page === item.total;
     }
     if (item.type === 'series' && event.kind === 'episode' && event.value >= 1 && event.value <= item.total) {
-      if (event.action === 'remove') delete episodes[event.value];
-      else if (event.action === 'add') episodes[event.value] = event.date;
+      const marked = Object.prototype.hasOwnProperty.call(episodes, event.value);
+      if (event.action === 'remove' && marked) {
+        delete episodes[event.value];
+        episodeCount--;
+      } else if (event.action === 'add') {
+        episodes[event.value] = event.date;
+        if (!marked) episodeCount++;
+      }
+      finished = episodeCount === item.total;
     }
+    if (trackCompletion && wasFinished !== finished) completedDate = finished ? event.date : '';
   }
-  if (item.type === 'series') finished = Object.keys(episodes).length === item.total;
-  return {page, finished, episodes, lastDate: events.reduce((max, event) => event.date > max ? event.date : max, '')};
+  const state = {page, finished, episodes, lastDate: events.reduce((max, event) => event.date > max ? event.date : max, '')};
+  if (trackCompletion) state.completedDate = completedDate;
+  return state;
 }
 
 function childItems_(items, group, events, admin) {
@@ -576,6 +589,101 @@ function overview_(db, semester, includeProgress) {
     }
     return student;
   });
+}
+
+function weeklySheetRows_(db, semester) {
+  const start = Date.parse(dateInput_(semester.start));
+  const end = Date.parse(dateInput_(semester.end));
+  check_(end >= start, 'invalid_dates');
+  const weekMs = DAY_MS * 7;
+  const weeks = Array.from({length: Math.floor((end - start) / weekMs) + 1}, (_, index) => {
+    const first = start + weekMs * index;
+    return [index + 1, new Date(first).toISOString().slice(0, 10),
+      new Date(Math.min(first + DAY_MS * 6, end)).toISOString().slice(0, 10)];
+  });
+  const groups = new Map(db.groups.map(group => [group, [WEEKLY_REPORT_COLUMNS]]));
+  const students = overview_(db, semester, true).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  for (const student of students) {
+    if (!student.group) continue;
+    if (!groups.has(student.group)) groups.set(student.group, [WEEKLY_REPORT_COLUMNS]);
+    const rows = groups.get(student.group);
+    const completions = weeks.map(() => []);
+    for (const item of student.items) {
+      const {completedDate} = state_(item, item.log, true);
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(completedDate) ? Date.parse(completedDate) : NaN;
+      if (day >= start && day <= end && new Date(day).toISOString().slice(0, 10) === completedDate) {
+        completions[Math.floor((day - start) / weekMs)].push([item.title, completedDate]);
+      }
+    }
+    weeks.forEach((week, index) => {
+      const entries = completions[index];
+      entries.sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0], 'ar'));
+      for (const [title, date] of entries.length ? entries : [['', '']]) rows.push([student.name, ...week, title, date]);
+    });
+  }
+  if (!groups.size) groups.set('الإنجازات الأسبوعية', [WEEKLY_REPORT_COLUMNS]);
+  return groups;
+}
+
+function openWeeklySheet_(db, semester, preferredGroup) {
+  check_(semester, 'unavailable');
+  const plan = weeklySheetRows_(db, semester);
+  const key = 'WeeklyReport:' + semester.id;
+  const savedId = clean_(db.settings[key]);
+  check_(!savedId || savedId !== db.book.getId(), 'weekly_sheet_access');
+  let report;
+  try {
+    report = savedId ? SpreadsheetApp.openById(savedId) : SpreadsheetApp.create('الإنجازات الأسبوعية - ' + semester.name);
+  } catch (_) {
+    fail_('weekly_sheet_access');
+  }
+  if (!savedId) {
+    setting_(db, key, report.getId());
+    SpreadsheetApp.flush();
+  }
+  const width = WEEKLY_REPORT_COLUMNS.length;
+  const hasReportHeader = sheet => sheet.getMaxColumns() >= width &&
+    sheet.getRange(1, 1, 1, width).getDisplayValues()[0].every((value, i) => value === WEEKLY_REPORT_COLUMNS[i]);
+  const used = new Set();
+  const tabs = Array.from(plan, ([group, rows]) => {
+    const base = group.replace(/[\x00-\x1f\[\]:*?/\\]/g, ' ').trim().slice(0, 90) || 'مجموعة';
+    let name = base;
+    for (let i = 2; used.has(name.toLowerCase()); i++) name = base + ' (' + i + ')';
+    used.add(name.toLowerCase());
+    const sheet = report.getSheetByName(name);
+    check_(!sheet || !sheet.getLastRow() || hasReportHeader(sheet), 'weekly_sheet_access');
+    return {group, name, rows, sheet};
+  });
+
+  const initialTabs = report.getSheets();
+  let blank = initialTabs.length === 1 && !initialTabs[0].getLastRow() &&
+    !used.has(initialTabs[0].getName().toLowerCase()) ? initialTabs[0] : null;
+  for (const tab of tabs) {
+    if (!tab.sheet) {
+      tab.sheet = blank ? blank.setName(tab.name) : report.insertSheet(tab.name);
+      blank = null;
+    }
+    const sheet = tab.sheet;
+    if (sheet.isSheetHidden()) sheet.showSheet();
+    const needed = tab.rows.length - sheet.getMaxRows();
+    if (needed > 0) sheet.insertRowsAfter(sheet.getMaxRows(), needed);
+    const lastRow = sheet.getLastRow();
+    const extra = lastRow - tab.rows.length;
+    if (!lastRow) {
+      sheet.setRightToLeft(true).setFrozenRows(1);
+      [215, 90, 125, 125, 350, 125].forEach((size, i) => sheet.setColumnWidth(i + 1, size));
+      sheet.getRange(1, 1, 1, width).setFontWeight('bold').setBackground('#eeeeee');
+    }
+    sheet.getRange(1, 1, tab.rows.length, width).setValues(tab.rows.map(row => row.map(literal_)));
+    if (extra > 0) sheet.getRange(tab.rows.length + 1, 1, extra, width).clearContent();
+  }
+  for (const sheet of initialTabs) {
+    if (used.has(sheet.getName().toLowerCase()) || !hasReportHeader(sheet)) continue;
+    if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, width).clearContent();
+    if (!sheet.isSheetHidden()) sheet.hideSheet();
+  }
+  const tab = tabs.find(entry => entry.group === preferredGroup) || tabs[0];
+  return {url: report.getUrl() + '#gid=' + tab.sheet.getSheetId()};
 }
 
 function adminStudent_(db, semester, studentId) {
@@ -853,6 +961,7 @@ function dispatch_(db, action, req) {
   switch (action) {
     case 'adminData': return adminData_(db, semester_(db, req));
     case 'adminOverview': return overview_(db, semester_(db, req), req.includeProgress === true);
+    case 'adminOpenWeeklySheet': return openWeeklySheet_(db, semester_(db, req), string_(req.group, 40, true));
     case 'adminStudent': return adminStudent_(db, semester_(db, req), id_(req.studentId));
     case 'saveStudent': return saveStudent_(db, req);
     case 'bulkStudents': return bulkStudents_(db, req);

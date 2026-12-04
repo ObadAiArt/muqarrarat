@@ -221,7 +221,7 @@ function overview(entries) {
       table([t.name, t.group, t.progress, t.lastActivity], rows));
   }
   paint();
-  return el('section', {class: 'stack'}, heading(t.overview, weeklyExport(current(), data.groups)), region);
+  return el('section', {class: 'stack'}, heading(t.overview, weeklyReport(current(), data.groups)), region);
 }
 
 function editStudent(student) {
@@ -327,6 +327,40 @@ function weeklyExport(semester, groups) {
     }
   }, 'button tonal', {'aria-live': 'polite'});
   return el('div', {class: 'stack-sm weekly-export'}, action, errorBox);
+}
+
+function weeklyReport(semester, groups, group = '') {
+  if (!semesterWeeks(semester).length) return null;
+  const errorBox = notice('', 'error');
+  const fallback = el('div', {hidden: true});
+  const action = button(t.openWeeklySheet, async () => {
+    const adminToken = token;
+    action.disabled = true;
+    action.textContent = t.preparingWeekly;
+    errorBox.textContent = '';
+    fallback.hidden = true;
+    try {
+      const result = await request('adminOpenWeeklySheet', {semesterId: semester.id, group});
+      if (token !== adminToken) return;
+      const destination = new URL(result.url);
+      if (destination.origin !== 'https://docs.google.com' ||
+          !/^\/spreadsheets\/d\/[\w-]+\/edit\/?$/.test(destination.pathname)) throw new Error('Invalid report URL');
+      location.assign(destination.href);
+    } catch (error) {
+      if (token !== adminToken) return;
+      if (error.code === 'invalid') {
+        errorBox.textContent = t.weeklySheetUpdate;
+        fallback.replaceChildren(weeklyExport(semester, groups));
+        fallback.hidden = false;
+      } else {
+        failure(error, errorBox);
+      }
+    } finally {
+      action.disabled = false;
+      action.textContent = t.openWeeklySheet;
+    }
+  }, 'button tonal', {'aria-live': 'polite'});
+  return el('div', {class: 'stack-sm weekly-export'}, action, errorBox, fallback);
 }
 
 function students() {
@@ -572,7 +606,7 @@ function studentWeeks(student, semester) {
   const openWeek = latest >= 0 ? latest : Math.max(currentWeek, 0);
 
   return el('section', {class: 'panel stack weekly-progress'},
-    el('div', {class: 'section-heading'}, el('h2', null, t.weeklyAchievements), weeklyExport(semester, data.groups)),
+    el('div', {class: 'section-heading'}, el('h2', null, t.weeklyAchievements), weeklyReport(semester, data.groups, student.group)),
     el('div', null, weeks.map((week, index) => {
       const entries = completions[index];
       return el('details', {open: index === openWeek},

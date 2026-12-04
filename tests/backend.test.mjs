@@ -42,12 +42,22 @@ test('matches the first and last names of short records after stronger matches a
     [people[0].FullName, 'انس الريه']);
 });
 
-function sheetMock() {
+function sheetMock(name, id) {
   const rows = [];
   let capacity = 40;
+  let hidden = false;
   return {
     rows,
-    setFrozenRows() {},
+    getName: () => name,
+    setName(value) { name = value; return this; },
+    getSheetId: () => id,
+    isSheetHidden: () => hidden,
+    showSheet() { hidden = false; },
+    hideSheet() { hidden = true; },
+    setRightToLeft() { return this; },
+    setFrozenRows() { return this; },
+    setColumnWidth() {},
+    getMaxColumns: () => 26,
     getMaxRows: () => capacity,
     insertRowsAfter(_, count) { capacity += count; },
     getLastRow() {
@@ -58,9 +68,11 @@ function sheetMock() {
       assert.ok(row >= 1 && row + height - 1 <= capacity);
       const range = {
         setFontWeight: () => range,
+        setBackground: () => range,
         setNumberFormat: () => range,
         getValues: () => Array.from({length: height}, (_, i) =>
           Array.from({length: width}, (_, j) => rows[row + i - 1]?.[column + j - 1] ?? '')),
+        getDisplayValues: () => range.getValues().map(line => line.map(String)),
         setValues(values) {
           assert.equal(values.length, height);
           values.forEach((value, i) => {
@@ -78,23 +90,42 @@ function sheetMock() {
   };
 }
 
-function fixture() {
-  const sheets = new Map();
-  const properties = new Map();
-  const cache = new Map();
-  const sheet = {
-    getId: () => 'test-sheet',
+function workbookMock(id) {
+  const tabs = [];
+  return {
+    getId: () => id,
+    getUrl: () => 'https://docs.google.com/spreadsheets/d/' + id + '/edit',
+    getSheets: () => [...tabs],
     getSpreadsheetTimeZone: () => 'Asia/Riyadh',
-    getSheetByName: name => sheets.get(name),
+    getSheetByName: name => tabs.find(tab => tab.getName() === name),
     insertSheet(name) {
-      const mock = sheetMock();
-      sheets.set(name, mock);
-      return mock;
+      const tab = sheetMock(name, tabs.length);
+      tabs.push(tab);
+      return tab;
     }
   };
+}
+
+function fixture() {
+  const sheet = workbookMock('test-sheet');
+  const reports = new Map();
+  const sheets = {get: name => sheet.getSheetByName(name)};
+  const properties = new Map();
+  const cache = new Map();
   const maps = map => ({getProperty: key => map.get(key), setProperty: (key, value) => map.set(key, value)});
   const context = createContext({
-    SpreadsheetApp: {getActiveSpreadsheet: () => sheet, openById: () => sheet, flush() {}},
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => sheet,
+      openById(id) { return id === sheet.getId() ? sheet : reports.get(id); },
+      create() {
+        const id = 'report-' + (reports.size + 1);
+        const report = workbookMock(id);
+        report.insertSheet('Sheet1');
+        reports.set(id, report);
+        return report;
+      },
+      flush() {}
+    },
     PropertiesService: {getScriptProperties: () => maps(properties)},
     CacheService: {getScriptCache: () => ({get: key => cache.get(key), put: (key, value) => cache.set(key, value)})},
     LockService: {getScriptLock: () => ({tryLock: () => true, releaseLock() {}})},
@@ -129,7 +160,7 @@ function fixture() {
   };
   const {token: adminToken} = ok('adminLogin', {password, deviceId: 'desk'});
   const admin = (action, fields) => ok(action, {adminToken, ...fields});
-  return {context, sheets, cache, password, post, ok, admin, adminToken};
+  return {context, sheets, reports, cache, password, post, ok, admin, adminToken};
 }
 
 test('setup is empty, idempotent and contains a password hash and distinct token secrets', () => {
@@ -230,4 +261,40 @@ test('limits failed name registration per device and globally', () => {
     if (i === 7) assert.equal(post('register', {name: 'اسم آخر مجهول', deviceId: 'phone0'}).error, 'rate_limited');
   }
   assert.equal(post('register', {name: 'اسم مجهول جديد', deviceId: 'fresh'}).error, 'rate_limited');
+});
+
+test('opens a private per-semester workbook, refreshes its tabs and rejects parent access', () => {
+  const {admin, post, ok, reports, sheets} = fixture();
+  const {id: semesterId} = admin('startSemester', {
+    name:'الفصل التجريبي', start:'2021-01-01', end:'2021-01-10', roster:[]
+  });
+  const {id: studentId} = admin('saveStudent', {
+    name:'طالب تجريبي', active:true, semesterId, group:'فتيان 1'
+  });
+  const {id: itemId} = admin('saveItem', {
+    semesterId, title:'كتاب تجريبي', type:'book', total:10, groups:['فتيان 1']
+  });
+  const {id: eventId} = admin('adminProgress', {
+    semesterId, studentId, itemId, mode:'add', kind:'finish', operation:'add', date:'2021-01-08'
+  });
+  const {token} = ok('register', {name:'طالب تجريبي', deviceId:'test-phone'});
+  assert.equal(post('adminOpenWeeklySheet', {adminToken:token, semesterId}).error, 'unauthorized');
+  const result = admin('adminOpenWeeklySheet', {semesterId, group:'فتيان 1'});
+  assert.equal(result.url, 'https://docs.google.com/spreadsheets/d/report-1/edit#gid=1');
+  assert.equal(reports.size, 1);
+  const report = reports.get('report-1');
+  assert.deepEqual(report.getSheets().map(sheet => sheet.getName()), ['أشبال','فتيان 1','فتيان 2']);
+  const group = report.getSheetByName('فتيان 1');
+  assert.deepEqual(group.getRange(2, 1, 2, 6).getValues(), [
+    ['طالب تجريبي', 1, '2021-01-01', '2021-01-07', '', ''],
+    ['طالب تجريبي', 2, '2021-01-08', '2021-01-10', 'كتاب تجريبي', '2021-01-08']
+  ]);
+  admin('adminProgress', {semesterId, studentId, itemId, mode:'delete', eventId});
+  assert.deepEqual(admin('adminOpenWeeklySheet', {semesterId, group:'فتيان 1'}), result);
+  assert.equal(group.getRange(3, 5).getValues()[0][0], '');
+  assert.equal(reports.size, 1);
+  const registry = sheets.get('Settings').rows.findIndex(row => row?.[0] === 'WeeklyReport:' + semesterId);
+  sheets.get('Settings').getRange(registry + 1, 2).setValue('test-sheet');
+  const {token: adminToken} = ok('adminLogin', {password:'local test password only', deviceId:'second-desk'});
+  assert.equal(post('adminOpenWeeklySheet', {adminToken, semesterId}).error, 'weekly_sheet_access');
 });

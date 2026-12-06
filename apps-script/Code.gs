@@ -3,8 +3,9 @@ const HEADERS = {
   Students: ['StudentId', 'FullName', 'FamilyId', 'TokenVersion', 'Active', 'Notes'],
   Semesters: ['SemesterId', 'Name', 'StartDate', 'EndDate', 'IsCurrent'],
   StudentSemesters: ['StudentId', 'SemesterId', 'Group'],
-  Items: ['ItemId', 'SemesterId', 'Groups', 'Type', 'Title', 'Total', 'Order', 'Archived'],
-  PersonalItems: ['ItemId', 'SemesterId', 'StudentId', 'Type', 'Title', 'Total', 'Order', 'Archived'],
+  Items: ['ItemId', 'SemesterId', 'Groups', 'Type', 'Title', 'Total', 'Order', 'Archived', 'ExcludedEpisodes'],
+  PersonalItems: ['ItemId', 'SemesterId', 'StudentId', 'Type', 'Title', 'Total', 'Order', 'Archived', 'ExcludedEpisodes'],
+  ItemExemptions: ['StudentId', 'SemesterId', 'ItemId', 'Exempt'],
   Progress: ['Timestamp', 'Date', 'StudentId', 'SemesterId', 'ItemId', 'Kind', 'Value', 'Action', 'Source', 'EventId', 'RequestId', 'VoidsEventId'],
   Audit: ['Timestamp', 'Actor', 'Action', 'Details']
 };
@@ -19,14 +20,7 @@ function setup() {
   spreadsheetLock_(function () {
     const book = SpreadsheetApp.getActiveSpreadsheet();
     check_(book, 'setup_required');
-    for (const [name, columns] of Object.entries(HEADERS)) {
-      const sheet = book.getSheetByName(name) || book.insertSheet(name);
-      const range = sheet.getRange(1, 1, 1, columns.length);
-      const existing = range.getValues()[0].map(clean_);
-      check_(existing.every((value, i) => !value || value === columns[i]), 'invalid_headers');
-      range.setValues([columns]).setFontWeight('bold');
-      sheet.setFrozenRows(1);
-    }
+    for (const name of Object.keys(HEADERS)) ensureTable_(book, name);
     const db = database_(book);
     if (!db.settings.AdminHash) {
       check_(typeof initialPassword === 'string' && initialPassword.length >= 12 && initialPassword.length <= 200 &&
@@ -145,6 +139,19 @@ function secret_() {
   return Utilities.getUuid() + Utilities.getUuid();
 }
 
+function ensureTable_(book, name) {
+  const columns = HEADERS[name];
+  const sheet = book.getSheetByName(name) || book.insertSheet(name);
+  const capacity = sheet.getMaxColumns();
+  if (capacity < columns.length) sheet.insertColumnsAfter(capacity, columns.length - capacity);
+  const range = sheet.getRange(1, 1, 1, columns.length);
+  const existing = range.getValues()[0].map(clean_);
+  check_(existing.every((value, i) => !value || value === columns[i]), 'invalid_headers');
+  if (existing.some(value => !value)) range.setValues([columns]).setFontWeight('bold');
+  sheet.setFrozenRows(1);
+  return sheet;
+}
+
 function database_(book) {
   if (!book) {
     const sheetId = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
@@ -157,11 +164,11 @@ function database_(book) {
     rows(name) {
       if (!tables[name]) {
         const sheet = book.getSheetByName(name);
-        if (!sheet && name === 'PersonalItems') return [];
+        if (!sheet && ['PersonalItems', 'ItemExemptions'].includes(name)) return [];
         check_(sheet, 'setup_required');
         const columns = HEADERS[name];
         const last = sheet.getLastRow();
-        tables[name] = last < 2 ? [] : sheet.getRange(2, 1, last - 1, columns.length).getValues()
+        tables[name] = last < 2 ? [] : sheet.getRange(2, 1, last - 1, Math.min(columns.length, sheet.getMaxColumns())).getValues()
           .map((values, i) => Object.assign({_row: i + 2}, Object.fromEntries(columns.map((key, j) => [
             key, values[j] instanceof Date ? values[j] : clean_(values[j])
           ]))))
@@ -190,7 +197,8 @@ function appendRows_(db, table, rows) {
 }
 
 function writeRows_(db, table, rows, row) {
-  const sheet = db.book.getSheetByName(table);
+  const sheet = ['Items', 'PersonalItems', 'ItemExemptions'].includes(table)
+    ? ensureTable_(db.book, table) : db.book.getSheetByName(table);
   const start = row || sheet.getLastRow() + 1;
   const capacity = sheet.getMaxRows();
   const overflow = start + rows.length - 1 - capacity;
@@ -394,10 +402,27 @@ function roster_(db, semesterId) {
   return db.rows('StudentSemesters').filter(row => row.SemesterId === semesterId);
 }
 
+function episodeExclusions_(value, total) {
+  const episodes = [...new Set(list_(value).map(Number).filter(episode =>
+    Number.isSafeInteger(episode) && episode >= 1 && episode <= total))].sort((a, b) => a - b);
+  return episodes.length < total ? episodes : [];
+}
+
+function exemptions_(db, semesterId) {
+  const byStudent = new Map();
+  for (const row of db.rows('ItemExemptions')) {
+    if (row.SemesterId !== semesterId || !bool_(row.Exempt)) continue;
+    if (!byStudent.has(row.StudentId)) byStudent.set(row.StudentId, new Set());
+    byStudent.get(row.StudentId).add(row.ItemId);
+  }
+  return byStudent;
+}
+
 function itemData_(row) {
   return {id: row.ItemId, semesterId: row.SemesterId, groups: list_(row.Groups), type: row.Type,
     title: row.Title, total: Number(row.Total), order: Number(row.Order) || 0, archived: bool_(row.Archived),
-    studentId: row.StudentId || ''};
+    studentId: row.StudentId || '', excludedEpisodes: row.Type === 'series'
+      ? episodeExclusions_(row.ExcludedEpisodes, Number(row.Total)) : []};
 }
 
 function itemRecords_(db, semesterId) {
@@ -420,8 +445,17 @@ function items_(db, semesterId) {
     .sort((a, b) => a.order - b.order);
 }
 
-function assignedItem_(item, studentId, group) {
-  return item.studentId ? item.studentId === studentId : item.groups.includes(group);
+function assignedItem_(item, studentId, group, exempt) {
+  return item.studentId ? item.studentId === studentId : item.groups.includes(group) && !exempt?.has(item.id);
+}
+
+function requiredTotal_(item) {
+  return item.total - (item.excludedEpisodes?.length || 0);
+}
+
+function assignedEpisode_(item, episode) {
+  return Number.isSafeInteger(episode) && episode >= 1 && episode <= item.total &&
+    !item.excludedEpisodes?.includes(episode);
 }
 
 function events_(db, semesterId, studentIds) {
@@ -452,13 +486,15 @@ function state_(item, events, trackActivity = false) {
   let episodeCount = 0;
   const episodes = {};
   const updates = [];
+  let lastDate = '';
+  const required = requiredTotal_(item);
   for (const event of events) {
     const wasFinished = finished;
     if (item.type === 'book' && event.action === 'add' && (event.kind === 'page' || event.kind === 'finish')) {
       page = event.kind === 'finish' ? item.total : Math.max(0, Math.min(event.value, item.total));
       finished = page === item.total;
     } else if (item.type === 'series' && event.kind === 'episode' && ['add', 'remove'].includes(event.action) &&
-        event.value >= 1 && event.value <= item.total) {
+        assignedEpisode_(item, event.value)) {
       const marked = Object.prototype.hasOwnProperty.call(episodes, event.value);
       if (event.action === 'remove' && marked) {
         delete episodes[event.value];
@@ -467,37 +503,43 @@ function state_(item, events, trackActivity = false) {
         episodes[event.value] = event.date;
         if (!marked) episodeCount++;
       }
-      finished = episodeCount === item.total;
+      finished = episodeCount === required;
     } else {
       continue;
     }
+    if (event.date > lastDate) lastDate = event.date;
     if (trackActivity) {
       if (wasFinished !== finished) completedDate = finished ? event.date : '';
       updates.push({date: event.date, amount: item.type === 'book' ? page : episodeCount});
     }
   }
-  const state = {page, finished, episodes, lastDate: events.reduce((max, event) => event.date > max ? event.date : max, '')};
+  const state = {page, finished, episodes, lastDate};
   if (trackActivity) Object.assign(state, {completedDate, updates});
   return state;
 }
 
-function childItems_(items, studentId, group, events, admin) {
+function childItems_(items, studentId, group, events, admin, exempt) {
   const byItem = new Map();
   events.forEach(event => {
     if (!byItem.has(event.itemId)) byItem.set(event.itemId, []);
     byItem.get(event.itemId).push(event);
   });
   return items.filter(item => {
-    const assigned = assignedItem_(item, studentId, group);
+    const assigned = assignedItem_(item, studentId, group, exempt);
     if (item.studentId && !assigned) return false;
-    return admin ? assigned || byItem.has(item.id) : assigned && !item.archived;
+    return admin ? assigned || byItem.has(item.id) || exempt?.has(item.id) : assigned && !item.archived;
   }).map(item => {
-    const log = (byItem.get(item.id) || []).map(({row, studentId, itemId, ...entry}) => entry);
-    const data = {id: item.id, title: item.title, type: item.type, total: item.total, log, ...state_(item, log)};
+    const log = (byItem.get(item.id) || [])
+      .filter(event => event.kind !== 'episode' || assignedEpisode_(item, event.value))
+      .map(({row, studentId, itemId, ...entry}) => entry);
+    const data = {id: item.id, title: item.title, type: item.type, total: item.total,
+      excludedEpisodes: item.excludedEpisodes, log, ...state_(item, log)};
     if (item.studentId) data.personal = true;
     if (admin) {
       data.archived = item.archived;
-      data.assigned = assignedItem_(item, studentId, group);
+      data.assigned = assignedItem_(item, studentId, group, exempt);
+      data.exempt = !item.studentId && Boolean(exempt?.has(item.id));
+      data.canExempt = !item.studentId && item.groups.includes(group) && !item.archived;
       data.studentId = item.studentId;
     }
     return data;
@@ -526,6 +568,7 @@ function home_(db, students) {
   const roster = semester ? roster_(db, semester.id) : [];
   const items = semester ? items_(db, semester.id) : [];
   const events = semester ? events_(db, semester.id, new Set(students.map(student => student.StudentId))) : [];
+  const exemptions = semester ? exemptions_(db, semester.id) : new Map();
   const past = pastTerms_(db, semesters, today);
   return {
     today,
@@ -537,7 +580,8 @@ function home_(db, students) {
         db.rows('PersonalItems').some(row => row.StudentId === student.StudentId && row.SemesterId === s.id && row.ItemId))
         .map(s => ({id: s.id, name: s.name}));
       return {id: student.StudentId, name: student.FullName, group,
-        items: childItems_(items, student.StudentId, group, events.filter(event => event.studentId === student.StudentId), false), history};
+        items: childItems_(items, student.StudentId, group, events.filter(event => event.studentId === student.StudentId),
+          false, exemptions.get(student.StudentId)), history};
     })
   };
 }
@@ -552,7 +596,7 @@ function history_(db, students, req) {
   const items = items_(db, semester.id);
   check_(group || items.some(item => item.studentId === student.StudentId), 'unavailable');
   const events = events_(db, semester.id, new Set([student.StudentId]));
-  return {items: childItems_(items, student.StudentId, group, events, false)};
+  return {items: childItems_(items, student.StudentId, group, events, false, exemptions_(db, semester.id).get(student.StudentId))};
 }
 
 function progressValues_(item, req, parent) {
@@ -564,7 +608,8 @@ function progressValues_(item, req, parent) {
     return {kind, action, value: Math.min(page, item.total)};
   }
   check_(kind === 'episode' && ['add', 'remove'].includes(action));
-  return {kind, action, value: int_(req.value, 1, item.total)};
+  check_(assignedEpisode_(item, req.value), 'unavailable');
+  return {kind, action, value: req.value};
 }
 
 function logProgress_(db, students, req) {
@@ -580,7 +625,8 @@ function logProgress_(db, students, req) {
   if (existing) return {date: sheetDay_(db, existing.Date), eventId: existing.EventId, kind: existing.Kind, value: Number(existing.Value)};
   check_(current_(db)?.id === semesterId, 'semester_changed');
   const group = roster_(db, semesterId).find(row => row.StudentId === studentId)?.Group;
-  check_(item && !item.archived && assignedItem_(item, studentId, group), 'unavailable');
+  const exempt = exemptions_(db, semesterId).get(studentId);
+  check_(item && !item.archived && assignedItem_(item, studentId, group, exempt), 'unavailable');
   const {kind, action, value} = progressValues_(item, req, true);
   const now = new Date();
   const date = isoDay_(now, db.zone);
@@ -605,6 +651,7 @@ function overview_(db, semester, includeProgress) {
     if (item.studentId && !roster.has(item.studentId)) roster.set(item.studentId, '');
   });
   const events = events_(db, semester.id, new Set(roster.keys()));
+  const exemptions = exemptions_(db, semester.id);
   const byStudent = new Map();
   events.forEach(event => {
     if (!byStudent.has(event.studentId)) byStudent.set(event.studentId, []);
@@ -613,15 +660,15 @@ function overview_(db, semester, includeProgress) {
   return db.rows('Students').filter(row => roster.has(row.StudentId)).map(row => {
     const group = roster.get(row.StudentId);
     const log = byStudent.get(row.StudentId) || [];
-    const records = childItems_(items, row.StudentId, group, log, includeProgress);
+    const records = childItems_(items, row.StudentId, group, log, includeProgress, exemptions.get(row.StudentId));
     const assigned = includeProgress ? records.filter(item => item.assigned && !item.archived) : records;
-    const lastDate = log.reduce((max, event) => event.date > max ? event.date : max, '');
+    const lastDate = assigned.reduce((max, item) => item.lastDate > max ? item.lastDate : max, '');
     const student = {id: row.StudentId, name: row.FullName, group, active: bool_(row.Active),
       finished: assigned.filter(item => item.finished).length, total: assigned.length, lastDate,
       days: lastDate ? Math.max(0, Math.round((Date.parse(today) - Date.parse(lastDate)) / DAY_MS)) : null};
     if (includeProgress) {
-      student.items = records.filter(item => item.log.length).map(({title, type, total, log}) => ({
-        title, type, total, log: log.map(({date, kind, value, action}) => ({date, kind, value, action}))
+      student.items = records.filter(item => !item.exempt && item.log.length).map(({title, type, total, excludedEpisodes, log}) => ({
+        title, type, total, excludedEpisodes, log: log.map(({date, kind, value, action}) => ({date, kind, value, action}))
       }));
     }
     return student;
@@ -659,7 +706,7 @@ function weeklySheetRows_(db, semester) {
         if (index >= 0) lastByWeek.set(index, update);
       }
       for (const [index, update] of lastByWeek) {
-        const progress = update.amount + ' من ' + item.total + (item.type === 'book' ? ' صفحة' : ' حلقة');
+        const progress = update.amount + ' من ' + requiredTotal_(item) + (item.type === 'book' ? ' صفحة' : ' حلقة');
         activity[index].push([item.title, progress, update.date, completionWeek === index ? completedDate : '']);
       }
     }
@@ -755,18 +802,20 @@ function adminStudent_(db, semester, studentId) {
   const group = semester ? roster_(db, semester.id).find(row => row.StudentId === studentId)?.Group || '' : '';
   const events = semester ? events_(db, semester.id, new Set([studentId])) : [];
   const today = isoDay_(new Date(), db.zone);
-  const lastDate = events.reduce((max, event) => event.date > max ? event.date : max, '');
+  const items = semester ? childItems_(items_(db, semester.id), studentId, group, events, true,
+    exemptions_(db, semester.id).get(studentId)) : [];
+  const lastDate = items.filter(item => !item.exempt).reduce((max, item) => item.lastDate > max ? item.lastDate : max, '');
   return {id: studentId, name: student.FullName, familyId: student.FamilyId, group, today, lastDate,
     groups: db.rows('StudentSemesters').filter(row => row.StudentId === studentId)
       .map(row => ({semesterId: row.SemesterId, group: row.Group})),
     days: lastDate ? Math.max(0, Math.round((Date.parse(today) - Date.parse(lastDate)) / DAY_MS)) : null,
-    items: semester ? childItems_(items_(db, semester.id), studentId, group, events, true) : []};
+    items};
 }
 
 function adminData_(db, semester) {
   const currentId = current_(db)?.id || '';
   const roster = semester ? new Map(roster_(db, semester.id).map(row => [row.StudentId, row.Group])) : new Map();
-  return {groups: db.groups, zone: db.zone, today: isoDay_(new Date(), db.zone), currentId, personalItemsSupported: true,
+  return {groups: db.groups, zone: db.zone, today: isoDay_(new Date(), db.zone), currentId, personalItemsSupported: true, curriculumExceptionsSupported: true,
     semesters: semesters_(db).map(s => ({...s, current: s.id === currentId})),
     items: semester ? items_(db, semester.id) : [],
     students: db.rows('Students').filter(row => row.StudentId).map(row => ({
@@ -887,14 +936,18 @@ function saveItem_(db, semester, req) {
   }
   const id = existing?.ItemId || uid_();
   const table = studentId ? 'PersonalItems' : 'Items';
-  if (studentId && !db.book.getSheetByName(table)) {
-    const sheet = db.book.insertSheet(table);
-    const header = HEADERS[table];
-    sheet.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
-    sheet.setFrozenRows(1);
+  let excluded = [];
+  if (req.type === 'series') {
+    if (req.excludedEpisodes === undefined) excluded = episodeExclusions_(existing?.ExcludedEpisodes, total);
+    else {
+      check_(Array.isArray(req.excludedEpisodes) && req.excludedEpisodes.length <= 1000, 'invalid_episode_exclusions');
+      excluded = [...new Set(req.excludedEpisodes)].sort((a, b) => a - b);
+      check_(excluded.length < total && excluded.every(episode =>
+        Number.isSafeInteger(episode) && episode >= 1 && episode <= total), 'invalid_episode_exclusions');
+    }
   }
   write_(db, table, [id, semester.id, studentId || JSON.stringify(groups), req.type, title, total, order,
-    typeof req.archived === 'boolean' ? req.archived : bool_(existing?.Archived)], existing?._row);
+    typeof req.archived === 'boolean' ? req.archived : bool_(existing?.Archived), JSON.stringify(excluded)], existing?._row);
   audit_(db, 'saveItem', {id, semesterId: semester.id, studentId});
   return {id};
 }
@@ -920,7 +973,7 @@ function copyItems_(db, source, target) {
   const order = Math.max(0, ...existing.map(item => item.order));
   const rows = items_(db, source).filter(item => !item.archived && !item.studentId);
   appendRows_(db, 'Items', rows.map((item, i) => [uid_(), target, JSON.stringify(item.groups),
-    item.type, item.title, item.total, order + i + 1, false]));
+    item.type, item.title, item.total, order + i + 1, false, JSON.stringify(item.excludedEpisodes)]));
   return rows.length;
 }
 
@@ -981,6 +1034,24 @@ function startSemester_(db, req) {
   return {id};
 }
 
+function setItemExemption_(db, semester, req) {
+  const studentId = id_(req.studentId);
+  const itemId = id_(req.itemId);
+  check_(semester && typeof req.exempt === 'boolean' &&
+    db.rows('Students').some(row => row.StudentId === studentId), 'unavailable');
+  const item = items_(db, semester.id).find(entry => entry.id === itemId);
+  check_(item && !item.studentId, 'unavailable');
+  const group = roster_(db, semester.id).find(row => row.StudentId === studentId)?.Group;
+  if (req.exempt) check_(!item.archived && assignedItem_(item, studentId, group), 'unavailable');
+  const existing = db.rows('ItemExemptions').find(row =>
+    row.StudentId === studentId && row.SemesterId === semester.id && row.ItemId === itemId);
+  if (Boolean(existing && bool_(existing.Exempt)) !== req.exempt) {
+    write_(db, 'ItemExemptions', [studentId, semester.id, itemId, req.exempt], existing?._row);
+    audit_(db, 'setItemExemption', {studentId, semesterId: semester.id, itemId, exempt: req.exempt});
+  }
+  return {};
+}
+
 function adminProgress_(db, req) {
   const semester = semester_(db, req);
   const studentId = id_(req.studentId);
@@ -994,7 +1065,8 @@ function adminProgress_(db, req) {
   const before = mode !== 'add' && log.find(entry => entry.id === id_(req.eventId));
   check_(mode === 'add' || before, 'unavailable');
   const group = roster_(db, semester.id).find(row => row.StudentId === studentId)?.Group;
-  check_(before || assignedItem_(item, studentId, group) || log.length, 'unavailable');
+  const exempt = exemptions_(db, semester.id).get(studentId);
+  check_(before || (!exempt?.has(itemId) && (assignedItem_(item, studentId, group) || log.length)), 'unavailable');
   const now = new Date();
   const date = mode === 'delete' ? isoDay_(now, db.zone) : dateInput_(req.date);
   const {kind, value, action} = mode === 'delete' ? {kind: 'void', value: '', action: 'remove'} : progressValues_(item, req, false);
@@ -1044,6 +1116,7 @@ function dispatch_(db, action, req) {
     case 'bulkStudents': return bulkStudents_(db, req);
     case 'deleteStudent': return deleteStudent_(db, req);
     case 'groupSiblings': return groupSiblings_(db, req);
+    case 'setItemExemption': return setItemExemption_(db, semester_(db, req), req);
     case 'saveItem': return saveItem_(db, semester_(db, req), req);
     case 'deleteItem': {
       const semester = semester_(db, req);

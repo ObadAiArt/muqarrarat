@@ -1,8 +1,8 @@
 const CACHE_PREFIX = 'jeel-parent-shell:' + self.registration.scope + ':';
-const CACHE_KEY = CACHE_PREFIX + 'v1';
+const CACHE_KEY = CACHE_PREFIX + 'v2';
 const shell = new Set([
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'config.js', 'strings.js',
-  'js/parent.js', 'js/ui.js', 'js/install.js', 'assets/logo.svg',
+  'js/parent.js', 'js/curriculum.js', 'js/ui.js', 'js/install.js', 'assets/logo.svg',
   'assets/icons/icon-192.png', 'assets/icons/icon-512.png',
   'assets/icons/icon-maskable-512.png', 'assets/icons/apple-touch-icon.png'
 ].map(path => new URL(path, self.registration.scope).href));

@@ -67,3 +67,16 @@ test('workbook rows cover every rostered student-week and each group', () => {
   assert.equal(sheets[1].rows.length, 1);
   assert.equal(sheets[2].rows.length, 4);
 });
+
+test('weekly reports use the assigned episode count and omit courses exempted for the student', () => {
+  const items = [
+    {id: 'series', title: 'سلسلة', type: 'series', total: 3, excludedEpisodes: [2], log: [
+      event('2024-02-27', 'episode', 1), event('2024-03-04', 'episode', 3), event('2024-03-12', 'episode', 2)
+    ]},
+    {id: 'book', title: 'كتاب', type: 'book', total: 50, exempt: true, log: [
+      event('2024-02-28', 'finish', 50)
+    ]}
+  ];
+  assert.deepEqual(weeklyActivity(weeks, items).map(entries => entries.map(({itemId, amount, total, completedDate}) =>
+    [itemId, amount, total, completedDate])), [[['series', 1, 2, '']], [['series', 2, 2, '2024-03-04']], []]);
+});

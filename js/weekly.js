@@ -1,4 +1,5 @@
 import {t} from '../strings.js';
+import {isAssignedEpisode, requiredTotal} from './curriculum.js';
 
 const DAY_MS = 86400000;
 const WEEK_DAYS = 7;
@@ -38,6 +39,7 @@ export function weekForDate(weeks, date) {
 
 function itemActivity(item) {
   const episodes = new Set();
+  const required = requiredTotal(item);
   let complete = false;
   let completedDate = '';
   const updates = [];
@@ -46,14 +48,14 @@ function itemActivity(item) {
     if (item.type === 'book' && event.action === 'add' && (event.kind === 'finish' || event.kind === 'page')) {
       amount = event.kind === 'finish' ? item.total : Math.max(0, Math.min(event.value, item.total));
     } else if (item.type === 'series' && event.kind === 'episode' && ['add', 'remove'].includes(event.action) &&
-        event.value >= 1 && event.value <= item.total) {
+        isAssignedEpisode(item, event.value)) {
       if (event.action === 'add') episodes.add(event.value);
       else episodes.delete(event.value);
       amount = episodes.size;
     } else {
       continue;
     }
-    const next = amount === item.total;
+    const next = amount === required;
     if (next && !complete) completedDate = event.date;
     else if (!next) completedDate = '';
     complete = next;
@@ -66,6 +68,7 @@ export function weeklyActivity(weeks, items) {
   if (!weeks.length) return [];
   const buckets = weeks.map(() => []);
   for (const item of items) {
+    if (item.exempt) continue;
     const {updates, completedDate} = itemActivity(item);
     const completionWeek = dateWeekIndex(weeks, completedDate);
     const lastByWeek = new Map();
@@ -74,7 +77,7 @@ export function weeklyActivity(weeks, items) {
       if (index >= 0) lastByWeek.set(index, update);
     }
     for (const [index, update] of lastByWeek) {
-      buckets[index].push({itemId: item.id, title: item.title, type: item.type, total: item.total, ...update,
+      buckets[index].push({itemId: item.id, title: item.title, type: item.type, total: requiredTotal(item), ...update,
         completedDate: index === completionWeek ? completedDate : ''});
     }
   }

@@ -380,3 +380,68 @@ test('personal books and series stay scoped to the assigned student and semester
     .map(item => item.id), [series]);
   assert.equal(post('history', {token, studentId: ungrouped, semesterId: firstTerm}).error, 'forbidden');
 });
+
+test('student exemptions and excluded episodes preserve records and change assigned progress', () => {
+  const {admin, sheet, sheets, post, ok} = fixture();
+  const day = '2021-01-03';
+  const date = {start: '2021-01-01', end: '2021-01-30'};
+  const semesterId = admin('startSemester', {name: 'فصل تجريبي', ...date, roster: []}).id;
+  const makeStudent = (name, familyId) => admin('saveStudent',
+    {name, semesterId, familyId, group: 'أشبال', active: true}).id;
+  const studentId = makeStudent('طالب تجريبي أول', 'a');
+  const sibling = makeStudent('طالب تجريبي ثان', 'a');
+  const token = ok('register', {name: 'طالب تجريبي أول', deviceId: 'testPhone'}).token;
+  const storedItems = sheets.get('Items');
+  storedItems.rows[0].pop();
+  sheet.deleteSheet(sheets.get('ItemExemptions'));
+
+  const fields = {semesterId, type: 'series', title: 'سلسلة', total: 3, groups: ['أشبال']};
+  const itemId = admin('saveItem', fields).id;
+  const record = value => admin('adminProgress', {semesterId, studentId, itemId, mode: 'add',
+    date: day, kind: 'episode', value, operation: 'add'});
+  for (const episode of [1, 2, 3]) record(episode);
+  assert.equal(storedItems.rows[0][8], 'ExcludedEpisodes');
+
+  const items = id => ok('home', {token}).children.find(child => child.id === id).items;
+  const detail = () => admin('adminStudent', {studentId, semesterId}).items[0];
+  const edit = {...fields, id: itemId};
+  for (const excludedEpisodes of [[0], [4], [1, 2, 3], ['2']]) {
+    assert.throws(() => admin('saveItem', {...edit, excludedEpisodes}), /invalid_episode_exclusions/);
+  }
+  admin('saveItem', {...edit, excludedEpisodes: [2, 2]});
+  assert.deepEqual(items(studentId)[0].excludedEpisodes, [2]);
+  assert.deepEqual(Object.keys(items(studentId)[0].episodes), ['1', '3']);
+  assert.deepEqual(items(studentId)[0].log.map(entry => entry.value), [1, 3]);
+  assert.equal(items(studentId)[0].finished, true);
+  const progress = {token, studentId, semesterId, itemId, requestId: 'rejectedEpisode', kind: 'episode', operation: 'add'};
+  assert.equal(post('logProgress', {...progress, value: 2}).error, 'unavailable');
+
+  assert.equal(post('setItemExemption', {token, studentId, semesterId, itemId, exempt: true}).error, 'unauthorized');
+  const set = exempt => admin('setItemExemption', {studentId, semesterId, itemId, exempt});
+  set(true);
+  set(true);
+  assert.equal(sheets.get('ItemExemptions').getLastRow(), 2);
+  assert.deepEqual(items(studentId), []);
+  assert.equal(items(sibling)[0].id, itemId);
+  assert.equal(detail().exempt, true);
+  assert.equal(post('logProgress', {...progress, value: 1}).error, 'unavailable');
+  const overview = () => admin('adminOverview', {semesterId, includeProgress: true}).find(row => row.id === studentId);
+  assert.equal(overview().total, 0);
+  assert.deepEqual(overview().items, []);
+  set(false);
+  assert.equal(overview().finished, 1);
+  assert.equal(items(studentId)[0].finished, true);
+
+  const next = admin('startSemester', {name: 'فصل آخر', start: '2021-02-01', end: '2021-03-01',
+    roster: [{studentId, group: 'أشبال'}], sourceId: semesterId, copyItems: true, makeCurrent: true}).id;
+  set(true);
+  assert.deepEqual(ok('history', {token, studentId, semesterId}).items, []);
+  const copied = admin('adminStudent', {studentId, semesterId: next}).items[0];
+  assert.deepEqual(copied.excludedEpisodes, [2]);
+  assert.equal(copied.exempt, false);
+  set(false);
+  admin('saveItem', {...edit, excludedEpisodes: []});
+  const restored = ok('history', {token, studentId, semesterId}).items[0];
+  assert.deepEqual(Object.keys(restored.episodes), ['1', '2', '3']);
+  assert.equal(sheets.get('Progress').getLastRow(), 4);
+});

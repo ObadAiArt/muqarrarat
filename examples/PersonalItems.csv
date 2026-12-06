@@ -1,2 +1,2 @@
-ItemId,SemesterId,StudentId,Type,Title,Total,Order,Archived
-ITEMDEM3,SEMDEMO1,DEMO0001,book,كتاب خاص تجريبي,48,3,FALSE
+ItemId,SemesterId,StudentId,Type,Title,Total,Order,Archived,ExcludedEpisodes
+ITEMDEM3,SEMDEMO1,DEMO0001,book,كتاب خاص تجريبي,48,3,FALSE,

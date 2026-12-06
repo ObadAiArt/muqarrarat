@@ -4,6 +4,7 @@ import {
   label, loading, message, notice, number, option, routeFocus, showDialog, store, top
 } from './ui.js';
 import {semesterWeeks, weekForDate, weeklyActivity, weeklyWorkbookSheets} from './weekly.js';
+import {assignedEpisodes, parseEpisodeExclusions, requiredTotal} from './curriculum.js';
 import {createWeeklyXlsx} from './xlsx.js';
 
 const views = ['overview', 'students', 'curriculum', 'semesters', 'settings'];
@@ -398,10 +399,16 @@ function editItem(item, student) {
     option('series', t.series, item?.type === 'series'));
   const total = input({type: 'number', name: 'total', min: 1, step: 1, required: true, value: item?.total});
   const totalLabel = label(t.totalPages, total);
+  const exclusions = input({name: 'excludedEpisodes', dir: 'ltr', maxlength: 5000,
+    placeholder: t.episodeExclusionsExample, value: item?.excludedEpisodes?.map(number).join('، ')});
+  const exclusionField = el('div', {class: 'stack-sm'}, label(t.excludedEpisodes, exclusions),
+    el('p', {class: 'muted small'}, data.curriculumExceptionsSupported ? t.episodeExclusionsHint : t.curriculumExceptionsUpdate));
   function adjust() {
     const book = type.value === 'book';
     totalLabel.firstChild.textContent = book ? t.totalPages : t.totalEpisodes;
     total.max = book ? 100000 : 1000;
+    exclusionField.hidden = book;
+    exclusions.disabled = book || !data.curriculumExceptionsSupported;
   }
   type.addEventListener('change', adjust);
   adjust();
@@ -409,11 +416,16 @@ function editItem(item, student) {
   openForm(item ? t.edit : ownerId ? t.addPersonalItem : t.addItem, [
     ownerId ? notice(owner ? t.personalItemFor(owner.name) : t.personalItem) : null,
     label(t.itemTitle, input({name: 'title', maxlength: 180, required: true, value: item?.title})),
-    label(t.itemType, type), totalLabel,
+    label(t.itemType, type), totalLabel, exclusionField,
     ownerId ? null : el('fieldset', null, el('legend', null, t.targetGroups),
       groups.map(group => check(group, {name: 'groups', value: group, checked: item?.groups?.includes(group)})))
-  ], async fields => update('saveItem', {id: item?.id, studentId: ownerId, type: fields.get('type'), title: fields.get('title'),
-    total: Number(fields.get('total')), groups: ownerId ? [] : fields.getAll('groups')}));
+  ], async fields => {
+    const total = Number(fields.get('total'));
+    const excludedEpisodes = fields.has('excludedEpisodes')
+      ? parseEpisodeExclusions(digits(fields.get('excludedEpisodes')), total) : undefined;
+    await update('saveItem', {id: item?.id, studentId: ownerId, type: fields.get('type'), title: fields.get('title'),
+      total, excludedEpisodes, groups: ownerId ? [] : fields.getAll('groups')});
+  });
 }
 
 function copyItems() {
@@ -441,6 +453,8 @@ function curriculum() {
       item.archived ? el('span', {class: 'badge badge-2'}, t.archived) : null),
     el('p', {class: 'muted'}, (item.type === 'book' ? t.book : t.series) + ' · ' + number(item.total) + ' ' +
       (item.type === 'book' ? t.page : t.episode)),
+    item.excludedEpisodes?.length ? el('p', {class: 'muted small'},
+      t.exclusionSummary(number(requiredTotal(item)), item.excludedEpisodes.map(number).join('، '))) : null,
     el('div', {class: 'row'}, item.studentId
       ? progressPill(studentNames.has(item.studentId) ? t.personalItemFor(studentNames.get(item.studentId)) : t.personalItem,
         'progress-pill-week')
@@ -558,8 +572,11 @@ function progressForm(student, item, entry) {
   const base = {studentId: student.id, itemId: item.id, eventId: entry?.id, mode: entry ? 'edit' : 'add'};
   const kind = book ? el('select', {name: 'kind'}, option('page', t.page, entry?.kind !== 'finish'),
     option('finish', t.finishEntry, entry?.kind === 'finish')) : null;
-  const value = input({name: 'value', inputmode: 'numeric', pattern: '[0-9٠-٩۰-۹]+', maxlength: 6, required: true,
-    value: entry ? entry.value : book ? item.page : 1});
+  const value = book
+    ? input({name: 'value', inputmode: 'numeric', pattern: '[0-9٠-٩۰-۹]+', maxlength: 6, required: true,
+      value: entry ? entry.value : item.page})
+    : el('select', {name: 'value', required: true}, assignedEpisodes(item).map(episode =>
+      option(episode, number(episode), episode === entry?.value)));
   const valueLabel = label(book ? t.reachedPage : t.episode, value);
   if (kind) {
     const adjust = () => {
@@ -634,7 +651,7 @@ function timeline(student, item, weeks, key, completedDate) {
   const duration = first && Math.round((Date.parse(last) - Date.parse(first)) / 86400000);
   const book = item.type === 'book';
   const count = book ? item.page : Object.keys(item.episodes).length;
-  const total = (book ? t.progressPages : t.progressEpisodes)(number(count), number(item.total));
+  const total = (book ? t.progressPages : t.progressEpisodes)(number(count), number(requiredTotal(item)));
   return el('article', {class: 'card stack course-progress'},
     el('header', {class: 'section-heading'},
       el('div', {class: 'stack-sm'}, el('h2', null, item.title),
@@ -644,8 +661,13 @@ function timeline(student, item, weeks, key, completedDate) {
           item.finished ? progressPill(t.completedItemStatus, 'progress-pill-week') : null,
           completedDate ? weekPill(weeks, completedDate) : null,
           item.archived ? progressPill(t.archived) : null,
-          !item.assigned ? progressPill(t.unassigned, 'progress-pill-alert') : null)),
-      el('div', {class: 'actions'}, button(t.addEntry, () => progressForm(student, item), 'button tonal'),
+          item.exempt ? progressPill(t.itemExempt, 'progress-pill-alert') :
+            !item.assigned ? progressPill(t.unassigned, 'progress-pill-alert') : null)),
+      el('div', {class: 'actions'},
+        item.exempt ? null : button(t.addEntry, () => progressForm(student, item), 'button tonal'),
+        item.canExempt || item.exempt ? button(item.exempt ? t.restoreForStudent : t.exemptForStudent,
+          () => quick('setItemExemption', {studentId: student.id, itemId: item.id, exempt: !item.exempt},
+            item.exempt ? '' : t.exemptItemPrompt(item.title, student.name)), 'button ghost') : null,
         item.personal ? button(t.edit, () => editItem(item, student), 'button ghost') : null)),
     first ? el('div', {class: 'record-meta'},
       progressPill([first === last ? t.onlyRecordDate : t.firstDate, date(first)]),

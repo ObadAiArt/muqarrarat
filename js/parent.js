@@ -3,6 +3,7 @@ import {
   api, app, badge, brand, button, confirm, date, deviceId, digits, el, footer, get, input,
   label, loading, message, notice, number, readJson, routeFocus, store, top, uid
 } from './ui.js';
+import {assignedEpisodes, isAssignedEpisode, requiredTotal} from './curriculum.js';
 import {canShowInstallGuide, offerInstallGuide, showInstallGuide} from './install.js';
 
 let token = get('parent-token');
@@ -214,9 +215,10 @@ function termProgress(items) {
 
 function apply(item, entry, day, id) {
   if (entry.kind === 'episode') {
+    if (!isAssignedEpisode(item, entry.value)) return;
     if (entry.operation === 'remove') delete item.episodes[entry.value];
     else item.episodes[entry.value] = day;
-    item.finished = Object.keys(item.episodes).length === item.total;
+    item.finished = Object.keys(item.episodes).length === requiredTotal(item);
   } else {
     item.page = entry.kind === 'finish' ? item.total : Math.min(item.total, entry.value);
     item.finished = item.page === item.total;
@@ -246,7 +248,7 @@ function logList(item) {
 function itemCard(child, item, readOnly = false) {
   const book = item.type === 'book';
   const count = book ? item.page : Object.keys(item.episodes).length;
-  const progress = (book ? t.progressPages : t.progressEpisodes)(number(count), number(item.total));
+  const progress = (book ? t.progressPages : t.progressEpisodes)(number(count), number(requiredTotal(item)));
   const newest = item.log.at(-1);
   const animate = !readOnly && newest?.id === lastApplied;
   const content = [
@@ -254,7 +256,7 @@ function itemCard(child, item, readOnly = false) {
       el('div', {class: 'row'}, el('span', {class: 'badge ' + (book ? 'badge-0' : 'badge-1')}, book ? t.book : t.series),
         item.personal ? el('span', {class: 'badge badge-2'}, t.personalItem) : null)),
     el('div', {class: 'stack-sm'}, el('strong', null, progress),
-      el('progress', {value: count, max: item.total, 'aria-label': progress})),
+      el('progress', {value: count, max: requiredTotal(item), 'aria-label': progress})),
     item.finished ? el('strong', {class: 'muted'}, t.finished) : null,
     item.lastDate ? el('p', {class: 'row muted'}, t.lastUpdate, date(item.lastDate))
       : el('p', {class: 'muted'}, t.noUpdates)
@@ -275,7 +277,7 @@ function itemCard(child, item, readOnly = false) {
     }));
   }
   if (!book && (!readOnly || Object.keys(item.episodes).length)) {
-    const episodes = readOnly ? Object.keys(item.episodes).map(Number) : Array.from({length: item.total}, (_, i) => i + 1);
+    const episodes = readOnly ? Object.keys(item.episodes).map(Number) : assignedEpisodes(item);
     content.push(el('div', {class: 'episodes'}, episodes.map(episode => {
       const day = item.episodes[episode];
       const episodeLabel = t.episodeDate(number(episode), day ? number(day) : '');

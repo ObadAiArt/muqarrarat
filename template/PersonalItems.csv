@@ -1,1 +1,1 @@
-ItemId,SemesterId,StudentId,Type,Title,Total,Order,Archived
+ItemId,SemesterId,StudentId,Type,Title,Total,Order,Archived,ExcludedEpisodes

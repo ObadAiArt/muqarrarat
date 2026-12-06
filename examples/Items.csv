@@ -1,3 +1,3 @@
-ItemId,SemesterId,Groups,Type,Title,Total,Order,Archived
-ITEMDEM1,SEMDEMO1,"[""أشبال"",""فتيان 1""]",book,كتاب تجريبي,120,1,FALSE
-ITEMDEM2,SEMDEMO1,"[""أشبال"",""فتيان 1"",""فتيان 2""]",series,سلسلة تجريبية,6,2,FALSE
+ItemId,SemesterId,Groups,Type,Title,Total,Order,Archived,ExcludedEpisodes
+ITEMDEM1,SEMDEMO1,"[""أشبال"",""فتيان 1""]",book,كتاب تجريبي,120,1,FALSE,
+ITEMDEM2,SEMDEMO1,"[""أشبال"",""فتيان 1"",""فتيان 2""]",series,سلسلة تجريبية,6,2,FALSE,

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'jeel-parent-shell:' + self.registration.scope + ':';
-const CACHE_KEY = CACHE_PREFIX + 'v2';
+const CACHE_KEY = CACHE_PREFIX + 'v3';
 const shell = new Set([
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'config.js', 'strings.js',
   'js/parent.js', 'js/curriculum.js', 'js/ui.js', 'js/install.js', 'assets/logo.svg',

@@ -178,7 +178,8 @@ function registration() {
   }}, el('div', {class: 'field'}, el('label', {for: name.id}, t.enterName), field), waiting, feedback, submit);
   return el('div', {class: 'registration'},
     el('section', {class: 'hero'},
-      el('div', {class: 'hero-logo'}, el('img', {src: 'assets/logo.svg', alt: t.brand})),
+      el('div', {class: 'hero-illustration', 'aria-hidden': 'true'},
+        el('div', {class: 'hero-book'}, el('span', {class: 'hero-bookmark'}))),
       el('div', {class: 'hero-content'}, el('h1', null, t.brandHeading), el('p', null, t.brandDescription))),
     el('section', {class: 'panel login-panel'},
       el('div', {class: 'stack-sm'}, el('h2', null, t.welcome), el('p', {class: 'muted'}, t.registrationHelp)),

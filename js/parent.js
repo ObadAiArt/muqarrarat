@@ -1,4 +1,4 @@
-import {t} from '../strings.js';
+import {t} from '../strings.js?v=5';
 import {
   api, app, badge, brand, button, confirm, date, deviceId, digits, el, footer, get, input,
   label, loading, message, notice, number, readJson, routeFocus, store, top, uid
@@ -161,7 +161,7 @@ function registration() {
       routeFocus(heading);
     } catch (error) {
       await minimum;
-      feedback.textContent = message(error);
+      feedback.textContent = t.errors[error?.code] || message(error);
     } finally {
       name.readOnly = false;
       submit.disabled = false;
@@ -375,7 +375,7 @@ function render(focus = false) {
     app.replaceChildren(el('div', {class: 'stack'},
       children.length > 1 ? el('div', null, button(t.backToChildren, () => { childId = ''; render(true); }, 'button ghost')) : null,
       el('section', {class: 'panel child-heading stack-sm'},
-        el('div', {class: 'row'}, el('h1', null, nameParts(child.name)[0]), badge(child.group, groupColors)),
+        el('div', {class: 'row'}, el('h1', null, child.name), badge(child.group, groupColors)),
         el('p', null, snapshot.semester?.name || t.noSemester)),
       notices, termProgress(items),
       !items.length ? notice(child.group ? t.noItems : t.noGroup) : null,

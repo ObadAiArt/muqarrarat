@@ -35,7 +35,7 @@ test('the offline worker only caches static files in the scoped parent app', asy
   let online = false;
   const context = createContext({
     URL, Request,
-    self: {registration: {scope}, clients: {claim() {}},
+    self: {registration: {scope}, skipWaiting() {}, clients: {claim() {}},
       addEventListener(name, callback) { handlers[name] = callback; }},
     caches: {
       keys: async () => [expired, 'other-cache'],
@@ -72,6 +72,10 @@ test('the offline worker only caches static files in the scoped parent app', asy
   }
   assert.equal(await (await request(scope)).text(), 'cached');
   assert.equal(await (await request(scope + 'js/install.js')).text(), 'cached');
+  const entry = source('index.html').match(/<script type="module" src="([^"]+)"/)[1];
+  const strings = source('js/parent.js').match(/from '\.\.\/(strings\.js\?[^']+)'/)[1];
+  assert.equal(await (await request(scope + entry)).text(), 'cached');
+  assert.equal(await (await request(scope + strings)).text(), 'cached');
   assert.equal(request(scope + 'admin.html'), undefined);
   assert.equal(request(scope, 'POST'), undefined);
   assert.equal(request('https://script.google.com/macros/s/test/exec', 'POST'), undefined);

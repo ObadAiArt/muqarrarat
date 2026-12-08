@@ -1,15 +1,16 @@
 const CACHE_PREFIX = 'jeel-parent-shell:' + self.registration.scope + ':';
-const CACHE_KEY = CACHE_PREFIX + 'v4';
+const CACHE_KEY = CACHE_PREFIX + 'v5';
 const shell = new Set([
-  './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'config.js', 'strings.js',
-  'js/parent.js', 'js/curriculum.js', 'js/names.js', 'js/ui.js', 'js/install.js', 'assets/logo.svg',
+  './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'config.js', 'strings.js', 'strings.js?v=5',
+  'js/parent.js', 'js/parent.js?v=5', 'js/curriculum.js', 'js/names.js', 'js/ui.js', 'js/install.js', 'assets/logo.svg',
   'assets/icons/icon-192.png', 'assets/icons/icon-512.png',
   'assets/icons/icon-maskable-512.png', 'assets/icons/apple-touch-icon.png'
 ].map(path => new URL(path, self.registration.scope).href));
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_KEY).then(cache =>
-    cache.addAll([...shell].map(url => new Request(url, {cache: 'reload'})))));
+    cache.addAll([...shell].map(url => new Request(url, {cache: 'reload'}))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {

@@ -1,4 +1,4 @@
-import {t} from '../strings.js?v=5';
+import {t} from '../strings.js?v=6';
 import {
   api, app, badge, brand, button, confirm, date, deviceId, digits, el, footer, get, input,
   label, loading, message, notice, number, readJson, routeFocus, store, top, uid

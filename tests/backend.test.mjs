@@ -3,6 +3,7 @@ import {createHash, createHmac, randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {createContext, runInContext} from 'node:vm';
+import {nameParts} from '../js/names.js';
 
 const source = readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8');
 const env = createContext();
@@ -40,6 +41,20 @@ test('matches the first and last names of short records after stronger matches a
   assert.deepEqual(matches('أُنْس', people), []);
   assert.deepEqual(matches('أنس عماد الرئة', [...people, {FullName: 'انس الريه'}]),
     [people[0].FullName, 'انس الريه']);
+});
+
+test('treats a compound given name as one part during lookup and display', () => {
+  const FullName = 'عبد القادر التجريبي';
+  const students = [{FullName}];
+  assert.deepEqual(nameParts(FullName), ['عبد القادر', 'التجريبي']);
+  assert.equal(nameParts('عَبْدُ\u00a0القادِر التجريبي')[0], 'عَبْدُ القادِر');
+  assert.equal(nameParts('عبدالقادر التجريبي')[0], 'عبدالقادر');
+  assert.equal(nameParts('أحمد عبد القادر التجريبي')[0], 'أحمد');
+  for (const input of [FullName, 'عبدالقادر التجريبي', 'عبد القادر محمد التجريبي',
+    'عَبْدُ القادِر عبد الله التجريبي']) {
+    assert.deepEqual(matches(input, students), [FullName]);
+  }
+  assert.deepEqual(matches('عبد محمد التجريبي', students), []);
 });
 
 function sheetMock(name, id) {

@@ -4,6 +4,7 @@ import {
   label, loading, message, notice, number, readJson, routeFocus, store, top, uid
 } from './ui.js';
 import {assignedEpisodes, isAssignedEpisode, requiredTotal} from './curriculum.js';
+import {nameParts} from './names.js';
 import {canShowInstallGuide, offerInstallGuide, showInstallGuide} from './install.js';
 
 let token = get('parent-token');
@@ -108,9 +109,7 @@ async function registerName(name) {
   } catch (error) {
     // Older Apps Script deployments can still check an exact two-part name.
     if (error.code !== 'name_unknown' || error.matchesTwoPartNames) throw error;
-    const parts = name.normalize('NFKC').replace(/[\u200b-\u200d\u2060\ufeff]/g, ' ')
-      .replace(/[\u0610-\u061a\u0640\u064b-\u065f\u0670\u06d6-\u06ed]/g, '')
-      .replace(/(^|\s)عبد\s+(?=[اأإآٱ]ل\p{L})/gu, '$1عبد').trim().split(/\s+/);
+    const parts = nameParts(name);
     if (parts.length < 3) throw error;
     return api('register', {name: parts[0] + ' ' + parts.at(-1), deviceId: device});
   }
@@ -376,7 +375,7 @@ function render(focus = false) {
     app.replaceChildren(el('div', {class: 'stack'},
       children.length > 1 ? el('div', null, button(t.backToChildren, () => { childId = ''; render(true); }, 'button ghost')) : null,
       el('section', {class: 'panel child-heading stack-sm'},
-        el('div', {class: 'row'}, el('h1', null, child.name.split(/\s+/)[0]), badge(child.group, groupColors)),
+        el('div', {class: 'row'}, el('h1', null, nameParts(child.name)[0]), badge(child.group, groupColors)),
         el('p', null, snapshot.semester?.name || t.noSemester)),
       notices, termProgress(items),
       !items.length ? notice(child.group ? t.noItems : t.noGroup) : null,
